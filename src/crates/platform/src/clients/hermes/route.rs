@@ -25,6 +25,7 @@ use std::{
 };
 
 pub(crate) mod local;
+pub(crate) mod pulse;
 pub(crate) mod ssh;
 pub(crate) mod switch;
 
@@ -185,6 +186,14 @@ pub(crate) trait Route: Send + Sync {
     /// (`history.rs`). None for the route to this machine, whose history
     /// core reads from its own files, and while a far link is down.
     fn link(&self) -> Option<Arc<Link>> {
+        None
+    }
+
+    /// The pulse of the link the machine is reached over now
+    /// (`pulse.rs`): what is asked over that link and what comes back
+    /// is told to it. None where no link can go silent, as on the route
+    /// to this machine, and while a far link is down.
+    fn pulse(&self) -> Option<Arc<pulse::Pulse>> {
         None
     }
 
