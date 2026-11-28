@@ -391,6 +391,15 @@ impl Lab {
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
         }
     }
+
+    /// Lets the far side of every connection go on: it answers again,
+    /// with whatever was sent to it meanwhile.
+    pub(crate) fn thaw(&self) {
+        for pid in descendants(self.sshd.id()) {
+            // SAFETY: a signal to a process of the lab's own `sshd`.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
+        }
+    }
 }
 
 impl Drop for Lab {

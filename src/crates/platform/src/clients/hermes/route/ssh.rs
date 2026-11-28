@@ -14,9 +14,8 @@
 //! - **The stream.** A port of this machine forwarded to the port of an
 //!   instance the model's `identify()` accepted, which has checked that
 //!   its origin is loopback there. The port is taken from that instance
-//!   and from nowhere else. The forward is made in `prepare`, so it is in
-//!   place before the ticket is asked for, and one serves every socket to
-//!   its gateway (`forwards.rs`).
+//!   and from nowhere else. The forward is made in `prepare`, before the
+//!   ticket is asked for, and one serves every socket (`forwards.rs`).
 //! - **Who answers.** The first socket to each gateway is asked for the
 //!   install's own id, and nothing is told of a gateway whose answer is
 //!   not the machine's (`identity.rs`, `admit`).
@@ -58,6 +57,8 @@ mod tests;
 pub(crate) use first::First;
 pub(crate) use identity::NoMachine;
 pub(crate) use keeper::Says;
+#[cfg(test)]
+pub(crate) use keeper::SILENT;
 pub(crate) use notice::Noticed;
 
 /// How long a dial through a forward may take: the listener is this
@@ -222,7 +223,7 @@ impl Route for Ssh {
         let path = home.path().to_str().ok_or(Silent::Unsafe("home"))?;
         let (link, _) = self.standing_link().ok_or(Silent::TimedOut)?;
         let _inside = self.gate.enter();
-        match self.far.exchange(&link, path, request).said {
+        match self.relayed(&link, path, request) {
             Ok(answered) => {
                 let mut answer = answered.value().to_string().into_bytes();
                 answer.push(b'\n');
@@ -267,6 +268,9 @@ impl Route for Ssh {
     }
     fn link(&self) -> Option<Arc<Link>> {
         self.standing_link().map(|(link, _)| link)
+    }
+    fn pulse(&self) -> Option<Arc<super::pulse::Pulse>> {
+        self.keeper.pulse()
     }
 
     fn admit(&self, instance: &Instance, call: Call<'_>) -> Result<(), Failure> {

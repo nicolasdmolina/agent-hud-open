@@ -5,9 +5,17 @@
 //! whoever needs the link takes the one that is open now, or hears that
 //! there is none.
 //!
+//! A network that drops ends no master: it runs on, and its control
+//! socket answers. So the keeper also watches the link's pulse
+//! (`pulse.rs`), and gives up a link over which things are asked and
+//! nothing at all comes back for `SILENT`, as it does one whose master
+//! ended: the link is closed, which ends every socket that ran over it,
+//! and opened again.
+//!
 //! Each link that opens has a number. What was made on one link (a
 //! forward, an admitted gateway) is gone with it, and is known by that
 //! number not to belong to the next.
+use super::super::pulse::Pulse;
 use crate::ssh_link::{Failure, Folder, Link, Lost, Settings, Target};
 use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
@@ -27,6 +35,17 @@ const UNTRUSTED: Duration = Duration::from_secs(300);
 const GLANCE: Duration = Duration::from_millis(500);
 /// How often the master is asked whether it still answers.
 const CHECK: Duration = Duration::from_secs(15);
+/// How long something asked over the link may wait with nothing at all
+/// coming back before the link counts as lost (`pulse.rs`). The master
+/// of a link whose network dropped stays up and answers its control
+/// socket, and its own keepalive ends it only after a minute (four
+/// intervals of 15 s; measured for ticket 84 at 57 to 59 s). A poll
+/// runs to its 5 s limit and is asked again a second later, so this is
+/// three polls in a row that brought nothing, and the start of a
+/// fourth. It is under the half minute a card was seen answerable with
+/// the network off, and over the 14 s a slow link was measured to stall
+/// for with nothing lost (ticket 40).
+pub(crate) const SILENT: Duration = Duration::from_secs(20);
 
 /// What is said of the link as it comes and goes, for the log.
 pub(crate) type Says = Arc<dyn Fn(&str) + Send + Sync>;
@@ -52,6 +71,8 @@ struct State {
     link: Option<Arc<Link>>,
     /// Counts the links that opened.
     number: u64,
+    /// What is asked over the link that is open, and what comes back.
+    pulse: Arc<Pulse>,
     /// Why there is no link, once one failed to open or was lost.
     down: Option<Failure>,
 }
@@ -67,6 +88,7 @@ impl Keeper {
             active: true,
             link: None,
             number: 0,
+            pulse: Arc::default(),
             down: None,
         };
         let kept = Arc::new(Kept {
@@ -91,6 +113,12 @@ impl Keeper {
     pub(super) fn link(&self) -> Option<(Arc<Link>, u64)> {
         let state = self.kept.state();
         Some((state.link.clone()?, state.number))
+    }
+
+    /// The pulse of the link that is open now.
+    pub(super) fn pulse(&self) -> Option<Arc<Pulse>> {
+        let state = self.kept.state();
+        state.link.as_ref().map(|_| state.pulse.clone())
     }
 
     /// Whether the keeper looks at its master, for a test that must
@@ -161,12 +189,12 @@ impl Kept {
             match Link::open_while(&self.folder, &self.target, &self.settings, &wanted) {
                 Ok(link) => {
                     let link = Arc::new(link);
-                    if !self.publish(&link) {
+                    let Some(pulse) = self.publish(&link) else {
                         link.close();
                         return;
-                    }
+                    };
                     wait = FIRST;
-                    let lost = self.watch(&link);
+                    let lost = self.watch(&link, &pulse);
                     self.withdraw(&link, lost);
                     link.close();
                 }
@@ -180,24 +208,27 @@ impl Kept {
         }
     }
 
-    /// The link is the one to use from now on. False once stopped.
-    fn publish(&self, link: &Arc<Link>) -> bool {
+    /// The link is the one to use from now on, with a pulse of its own:
+    /// nothing asked over the last link waits on this one. None once
+    /// stopped.
+    fn publish(&self, link: &Arc<Link>) -> Option<Arc<Pulse>> {
         let mut state = self.state();
         if !state.active {
-            return false;
+            return None;
         }
         state.link = Some(link.clone());
         state.number += 1;
+        state.pulse = Arc::default();
         state.down = None;
-        let number = state.number;
+        let (number, pulse) = (state.number, state.pulse.clone());
         drop(state);
         (self.says)(&format!("link up number={number}"));
         self.changed.notify_all();
-        true
+        Some(pulse)
     }
 
     /// Looks at the link until it is lost (why) or the keeper stops (None).
-    fn watch(&self, link: &Link) -> Option<Lost> {
+    fn watch(&self, link: &Link, pulse: &Pulse) -> Option<Lost> {
         let mut checked = Instant::now();
         loop {
             self.pause(GLANCE);
@@ -210,6 +241,11 @@ impl Kept {
             }
             if let Err(lost) = link.running() {
                 return Some(lost);
+            }
+            // Its master runs, and nothing comes back over it.
+            if let Some(silent) = pulse.silent().filter(|silent| *silent >= SILENT) {
+                (self.says)(&format!("link silent ms={}", silent.as_millis()));
+                return Some(Lost::TimedOut);
             }
             if checked.elapsed() >= CHECK {
                 checked = Instant::now();
@@ -253,6 +289,26 @@ impl Kept {
 mod tests {
     use super::*;
     use crate::ssh_link::Refused;
+
+    /// Ticket 84: a card is not shown answerable for half a minute
+    /// with the network off, and a stall of 14 s, which a slow link
+    /// was measured to have with nothing lost, gives no link up. The
+    /// master's own keepalive would notice later than this.
+    #[test]
+    fn a_silent_link_is_given_up_between_a_stall_and_half_a_minute() {
+        let pace = crate::clients::hermes::Pace::default();
+        // With a card showing, a poll is asked a second after the last
+        // ended, and the keeper looks twice a second.
+        let (between, stall) = (Duration::from_secs(1), Duration::from_secs(14));
+        assert!(SILENT + between + GLANCE < Duration::from_secs(30));
+        assert!(
+            SILENT >= stall + pace.answer,
+            "a stall, and a poll to spare"
+        );
+        // Three polls in a row ran to their limit before it.
+        assert!(SILENT >= pace.answer * 3 + between * 2);
+        assert!(SILENT < Settings::system().keepalive_bound());
+    }
 
     #[test]
     fn a_host_that_is_not_trusted_is_tried_again_rarely() {

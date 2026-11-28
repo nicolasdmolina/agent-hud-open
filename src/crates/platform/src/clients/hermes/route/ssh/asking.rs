@@ -8,7 +8,7 @@ use crate::{
     },
     ssh_link::{Failure as LinkFailure, Link},
 };
-use agent_hud_agents::hermes::gateway::far::{Homes, Quiet, Unchecked};
+use agent_hud_agents::hermes::gateway::far::{Answered, Homes, Quiet, Request, Unchecked};
 use std::{
     sync::{Arc, PoisonError},
     time::Instant,
@@ -36,7 +36,14 @@ impl Ssh {
             return Ok(homes.clone());
         }
         let _inside = self.gate.enter();
-        match self.far.homes(link) {
+        let began = Instant::now();
+        let read = self.far.homes(link);
+        let unheard = match &read {
+            Err(NoPicture::Unreached(silent)) => unanswered(silent),
+            _ => Some(false),
+        };
+        self.pulsed(began, unheard);
+        match read {
             Ok(homes) => {
                 *lock() = Some((number, Instant::now(), homes.clone()));
                 Ok(homes)
@@ -50,6 +57,34 @@ impl Ssh {
         }
     }
 
+    /// One exchange with the control socket of the far home at `home`,
+    /// with the link's pulse told how it went.
+    pub(super) fn relayed(
+        &self,
+        link: &Link,
+        home: &str,
+        request: Request,
+    ) -> Result<Answered, far::Silent> {
+        let began = Instant::now();
+        let said = self.far.exchange(link, home, request).said;
+        self.pulsed(
+            began,
+            said.as_ref().map_or_else(unanswered, |_| Some(false)),
+        );
+        said
+    }
+
+    /// Tells the link's pulse of a far command that began at `began`:
+    /// it went unanswered, or something came back. None: it was never
+    /// sent, which says nothing of the link.
+    fn pulsed(&self, began: Instant, unanswered: Option<bool>) {
+        match (self.keeper.pulse(), unanswered) {
+            (Some(pulse), Some(true)) => pulse.asked_at(began),
+            (Some(pulse), Some(false)) => pulse.heard(),
+            _ => {}
+        }
+    }
+
     /// What a relay's silence is to the connection (`silence`). A check
     /// that fails for one home uncovers the machine, once a look at all
     /// of it says the same.
@@ -60,6 +95,17 @@ impl Ssh {
             }
         }
         silence(silent)
+    }
+}
+
+/// Whether a far command that ended in `silent` went unanswered: sent,
+/// with nothing back. The relay's own word came back over the link,
+/// whatever it says of the gateway. None where nothing was sent.
+fn unanswered(silent: &far::Silent) -> Option<bool> {
+    match silent {
+        far::Silent::Relay(_) => Some(false),
+        far::Silent::CutOff | far::Silent::Link(LinkFailure::Lost(_)) => Some(true),
+        far::Silent::Busy | far::Silent::Link(LinkFailure::Refused(_)) => None,
     }
 }
 

@@ -43,6 +43,8 @@ mod looks;
 mod review30;
 #[path = "far/rules.rs"]
 mod rules;
+#[path = "far/silent.rs"]
+mod silent;
 
 #[test]
 fn the_lab_tests_pass() {
@@ -127,11 +129,16 @@ impl FarLab {
     }
 
     pub(super) fn follow_at(&mut self, pace: Pace) {
+        self.follow_with(pace, self.lab.settings());
+    }
+
+    /// Follows at `pace`, over a link that is kept with `settings`.
+    pub(super) fn follow_with(&mut self, pace: Pace, settings: crate::ssh_link::Settings) {
         let entry = FarEntry {
             target: self.lab.target(),
             label: LABEL.to_owned(),
             folder: self.lab.folder(),
-            settings: self.lab.settings(),
+            settings,
         };
         let (requests, wake) = (self.requests.clone(), Arc::new(|| {}));
         let observer = FarObserver::start_at(entry, &self.data, requests, wake, pace);

@@ -9,6 +9,7 @@
 //! on macOS, a gateway that had stopped reading now and then never learnt
 //! of a reset at all and kept the dead socket, while it always sees the
 //! stream end.
+use super::route::pulse::Pulse;
 use std::{
     io::{self, ErrorKind, Read, Write},
     net::{Shutdown, TcpStream},
@@ -22,6 +23,9 @@ use std::{
 pub(super) struct Line {
     tcp: TcpStream,
     cut: AtomicBool,
+    /// The pulse of the link the stream runs over, where it runs over
+    /// one: told of every write, and of everything read (`pulse.rs`).
+    pulse: Option<Arc<Pulse>>,
     /// When the frame being written has to be out: a gateway that reads a
     /// little now and then cannot keep one write going past it.
     out_by: Mutex<Option<Instant>>,
@@ -45,10 +49,11 @@ pub(super) struct Line {
 pub(super) type Failed = (Option<Instant>, Option<Instant>, Instant);
 
 impl Line {
-    pub(super) fn new(tcp: TcpStream) -> Arc<Self> {
+    pub(super) fn new(tcp: TcpStream, pulse: Option<Arc<Pulse>>) -> Arc<Self> {
         Arc::new(Self {
             tcp,
             cut: AtomicBool::new(false),
+            pulse,
             out_by: Mutex::new(None),
             #[cfg(test)]
             first_write: Mutex::new(None),
@@ -136,7 +141,12 @@ pub(super) struct Wire(pub(super) Arc<Line>);
 
 impl Read for Wire {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        (&self.0.tcp).read(bytes)
+        let read = (&self.0.tcp).read(bytes)?;
+        // The end of the stream is this machine's own `ssh` closing it.
+        if let Some(pulse) = self.0.pulse.as_ref().filter(|_| read > 0) {
+            pulse.heard();
+        }
+        Ok(read)
     }
 }
 
@@ -151,7 +161,11 @@ impl Write for Wire {
         if let Some(left) = self.0.may_write()? {
             let _ = self.0.tcp.set_write_timeout(Some(left));
         }
-        (&self.0.tcp).write(bytes)
+        let written = (&self.0.tcp).write(bytes)?;
+        if let Some(pulse) = &self.0.pulse {
+            pulse.asked();
+        }
+        Ok(written)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.0.may_write()?;

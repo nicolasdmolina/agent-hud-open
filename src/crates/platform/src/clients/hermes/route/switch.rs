@@ -153,6 +153,10 @@ impl Route for Switch {
         self.way().and_then(|(_, way)| way.link())
     }
 
+    fn pulse(&self) -> Option<Arc<super::pulse::Pulse>> {
+        self.way().and_then(|(_, way)| way.pulse())
+    }
+
     fn admit(&self, instance: &Instance, call: Call<'_>) -> Result<(), Failure> {
         let (number, way) = self.way().ok_or(Failure::Unreachable)?;
         self.kept(number, way.admit(instance, call), Failure::Unreachable)

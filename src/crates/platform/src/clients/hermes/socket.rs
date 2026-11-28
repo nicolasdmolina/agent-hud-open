@@ -78,6 +78,7 @@ impl Socket {
         // dial and still stands after it. A stream dialled while the
         // link changed is of no one link, and is dropped unspoken on.
         let on = route.epoch().ok_or(Failure::Unreachable)?;
+        let pulse = route.pulse();
         let tcp = route.dial(instance)?;
         if route.epoch() != Some(on) {
             return Err(Failure::Unreachable);
@@ -86,7 +87,7 @@ impl Socket {
         let _ = tcp.set_read_timeout(Some(HANDSHAKE));
         let _ = tcp.set_write_timeout(Some(WRITE));
         Ok(Dialled {
-            line: Line::new(tcp),
+            line: Line::new(tcp, pulse),
             authority: authority.to_owned(),
             on,
         })
