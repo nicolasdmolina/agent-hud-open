@@ -1,6 +1,8 @@
 //! NSApplicationDidChangeScreenParametersNotification wakes the HUD window
 //! planner, and so does NSWorkspace's active-Space change, which comes as an
-//! app or video goes full screen on a display or leaves it.
+//! app or video goes full screen on a display or leaves it. The screen's
+//! unlock, and its displays waking while it is unlocked, open the waiting
+//! requests again (`crate::hud::screen_back`).
 use block2::RcBlock;
 use dispatch2::MainThreadBound;
 use objc2::{
@@ -10,16 +12,19 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSWorkspace,
-    NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceScreensDidWakeNotification,
 };
 use objc2_foundation::{
-    ns_string, NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNotificationName,
-    NSNumber, NSString,
+    ns_string, NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification,
+    NSNotificationCenter, NSNotificationName, NSNumber, NSString,
 };
 use std::{
     ffi::{c_char, c_void},
     ptr::NonNull,
-    sync::{Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
     time::Duration,
 };
 use tauri::Manager;
@@ -63,23 +68,93 @@ pub fn install(app: &tauri::App) -> Result<(), String> {
         };
         (center, token)
     };
-    let observer = Observer(vec![
-        // AppKit posts this public notification after the system screen configuration
-        // changes, matching IslandController.swift's application-level observer.
-        observe(NSNotificationCenter::defaultCenter(), unsafe {
-            NSApplicationDidChangeScreenParametersNotification
-        }),
-        // A display shows another desktop: a screen whose HUD hides in full
-        // screen may lose or regain it (Open #117).
-        observe(
-            NSWorkspace::sharedWorkspace().notificationCenter(),
-            unsafe { NSWorkspaceActiveSpaceDidChangeNotification },
-        ),
-    ]);
+    let observer = Observer(
+        vec![
+            // AppKit posts this public notification after the system screen configuration
+            // changes, matching IslandController.swift's application-level observer.
+            observe(NSNotificationCenter::defaultCenter(), unsafe {
+                NSApplicationDidChangeScreenParametersNotification
+            }),
+            // A display shows another desktop: a screen whose HUD hides in full
+            // screen may lose or regain it (Open #117).
+            observe(
+                NSWorkspace::sharedWorkspace().notificationCenter(),
+                unsafe { NSWorkspaceActiveSpaceDidChangeNotification },
+            ),
+        ]
+        .into_iter()
+        .chain(observe_screen_back(app.handle()))
+        .collect(),
+    );
     app.manage(ScreenNotifications(Mutex::new(Some(MainThreadBound::new(
         observer, marker,
     )))));
     Ok(())
+}
+
+/// What the system tells of the screen's lock and its displays.
+#[derive(Clone, Copy)]
+enum Signal {
+    Locked,
+    Unlocked,
+    DisplaysWoke,
+}
+
+/// Whether the screen comes back with this signal, given whether it was
+/// locked: an unlock, or displays waking with no lock in front of them (a
+/// lock's own wake waits for the unlock, when the person can see it).
+fn comes_back(locked: &AtomicBool, signal: Signal) -> bool {
+    match signal {
+        Signal::Locked => {
+            locked.store(true, Ordering::Release);
+            false
+        }
+        Signal::Unlocked => {
+            locked.store(false, Ordering::Release);
+            true
+        }
+        Signal::DisplaysWoke => !locked.load(Ordering::Acquire),
+    }
+}
+
+/// The lock comes as the login window's distributed notifications, the
+/// displays' wake as NSWorkspace's.
+fn observe_screen_back(app: &tauri::AppHandle) -> Vec<Registration> {
+    let locked = Arc::new(AtomicBool::new(false));
+    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    let distributed: Retained<NSNotificationCenter> =
+        Retained::into_super(NSDistributedNotificationCenter::defaultCenter());
+    [
+        (
+            distributed.clone(),
+            ns_string!("com.apple.screenIsLocked"),
+            Signal::Locked,
+        ),
+        (
+            distributed,
+            ns_string!("com.apple.screenIsUnlocked"),
+            Signal::Unlocked,
+        ),
+        (
+            workspace,
+            unsafe { NSWorkspaceScreensDidWakeNotification },
+            Signal::DisplaysWoke,
+        ),
+    ]
+    .into_iter()
+    .map(|(center, name, signal)| {
+        let (app, locked) = (app.clone(), Arc::clone(&locked));
+        let callback = RcBlock::new(move |_: NonNull<NSNotification>| {
+            if comes_back(&locked, signal) {
+                crate::hud::screen_back(&app);
+            }
+        });
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &callback)
+        };
+        (center, token)
+    })
+    .collect()
 }
 
 pub fn shutdown(app: &tauri::AppHandle) {
@@ -159,7 +234,19 @@ fn held<'a>(spaces: impl IntoIterator<Item = (&'a str, i64)>) -> super::FullScre
 
 #[cfg(test)]
 mod tests {
-    use super::{super::FullScreen, held};
+    use super::{super::FullScreen, comes_back, held, Signal};
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn the_screen_comes_back_at_its_unlock_or_a_wake_with_no_lock() {
+        let locked = AtomicBool::new(false);
+        assert!(comes_back(&locked, Signal::DisplaysWoke));
+        assert!(!comes_back(&locked, Signal::Locked));
+        // The lid opens on the lock screen: not yet, only at the unlock.
+        assert!(!comes_back(&locked, Signal::DisplaysWoke));
+        assert!(comes_back(&locked, Signal::Unlocked));
+        assert!(comes_back(&locked, Signal::DisplaysWoke));
+    }
 
     #[test]
     fn only_a_display_showing_a_full_screen_desktop_is_held() {

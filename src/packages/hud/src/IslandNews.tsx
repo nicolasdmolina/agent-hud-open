@@ -7,6 +7,7 @@ import type { EndSide } from "./ends/end-geometry";
 import { PARK_AFTER_MS, type ParkedCard } from "./ends/end-queue";
 import { CLAIM_GRACE_MS } from "./ends/ends-link";
 import { useParkedEnds } from "./ends/useParkedEnds";
+import { useScreenBack } from "./ends/useScreenBack";
 
 export {
   PermissionClosedRow,
@@ -191,6 +192,15 @@ export function useIslandNews(
       ),
     );
   }, [snapshot.islandEvents?.revision, requestIDs, silenced, underPointer]);
+  useScreenBack({
+    listen: services?.screenBack,
+    underPointer,
+    parked,
+    reopen: (back) =>
+      setQueue((previous) =>
+        reconcileIslandCards(previous, latestRequests.current, [], back),
+      ),
+  });
   const current = queue[0];
   const latestCurrent = useRef(current);
   latestCurrent.current = current;
