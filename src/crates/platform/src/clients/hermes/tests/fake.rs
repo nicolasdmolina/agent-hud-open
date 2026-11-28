@@ -371,13 +371,25 @@ impl Fake {
     /// The same, in the turn Hermes counts as `turn` of the session: a
     /// turn that starts, or ends, or a step of one.
     pub fn tells_of_turn(&self, profile: &str, session: &str, kind: &str, turn: u64) {
-        let profile = &self.named(profile);
-        let mut world = self.world();
-        let stream = world.stream_in(profile, session);
         let payload = match kind {
             "message.complete" => json!({"status": "complete", "outcome": "completed"}),
             _ => json!({}),
         };
+        self.tells_of_turn_with(profile, session, kind, turn, payload);
+    }
+
+    /// The same, with the event's `payload` as given.
+    pub fn tells_of_turn_with(
+        &self,
+        profile: &str,
+        session: &str,
+        kind: &str,
+        turn: u64,
+        payload: Value,
+    ) {
+        let profile = &self.named(profile);
+        let mut world = self.world();
+        let stream = world.stream_in(profile, session);
         let event = json!({"type": kind, "session_id": session, "replay_epoch": "epoch-1",
             "seq": stream.latest + 1, "execution_generation": turn, "payload": payload});
         stream.publish(&event);

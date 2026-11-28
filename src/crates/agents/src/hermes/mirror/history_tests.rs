@@ -26,7 +26,7 @@ fn far(home: &tempfile::TempDir) -> Connection {
             ended_at REAL, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
             cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0, cwd TEXT,
             billing_provider TEXT, billing_base_url TEXT, billing_mode TEXT, title TEXT,
-            last_activity_at REAL, profile_name TEXT);
+            last_activity_at REAL, profile_name TEXT, message_count INTEGER DEFAULT 0);
          CREATE TABLE session_model_usage (session_id TEXT NOT NULL, model TEXT NOT NULL,
             billing_provider TEXT NOT NULL DEFAULT '', billing_base_url TEXT NOT NULL DEFAULT '',
             billing_mode TEXT NOT NULL DEFAULT '', task TEXT NOT NULL DEFAULT '',
@@ -44,7 +44,7 @@ fn session(db: &Connection, id: &str, input: i64) {
     db.execute(
         "INSERT INTO sessions VALUES (?1, 'telegram', 'claude-test', 1760000000.5, 1760000900.25, ?2, 20,
             300, 4, '/Users/far/work', 'anthropic', 'https://api.anthropic.com', 'api', 'Made-up title',
-            1760000600.75, NULL)",
+            1760000600.75, NULL, 3)",
         params![id, input],
     )
     .unwrap();

@@ -45,6 +45,7 @@ pub(super) fn far_session(id: &str, input: i64, tasks: &[&str], print: &str) -> 
             Cell::Real(1_760_000_600.0),
             Cell::Real(1_760_000_600.0),
             Cell::Null,
+            Cell::Int(2),
         ],
         usage: tasks.iter().map(usage).collect(),
     }

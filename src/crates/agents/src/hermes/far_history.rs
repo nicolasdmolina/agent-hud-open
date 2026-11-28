@@ -70,7 +70,7 @@ pub const LONGEST_ID: usize = 128;
 
 /// A session row's columns after its rowid and id, as the reader returns
 /// them and as `transcript::read` selects them.
-pub const SESSION_COLUMNS: [&str; 15] = [
+pub const SESSION_COLUMNS: [&str; 16] = [
     "started_at",
     "title",
     "cwd",
@@ -86,6 +86,8 @@ pub const SESSION_COLUMNS: [&str; 15] = [
     "ended_at",
     "last_activity_at",
     "profile_name",
+    // How many messages its store holds: none says no reply (ticket 80).
+    "message_count",
 ];
 /// A usage row's columns after its session id: its whole identity, its
 /// counts and both stamps.

@@ -40,6 +40,8 @@ use std::{
 
 #[path = "machines/alerts.rs"]
 mod alerts;
+#[path = "machines/alerts_no_model.rs"]
+mod alerts_no_model;
 #[path = "machines/answers.rs"]
 mod answers;
 #[path = "machines/counts.rs"]

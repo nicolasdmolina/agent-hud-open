@@ -160,8 +160,8 @@ fn a_listed_session_the_mirror_lacks_gets_a_row_with_no_tokens() {
     assert_eq!(
         dump(&db),
         format!(
-            "sessions [Text(\"s1\"), Real(1760000000.5), Text(\"Plan the week\"), Null, Text(\"telegram\"), Text(\"claude-test\"), Null, Null, Null, Null, Null, Null, Null, Null, Null, Null]\n\
-             sessions [Text(\"s2\"), Real(1760000600.0), Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null]\n\
+            "sessions [Text(\"s1\"), Real(1760000000.5), Text(\"Plan the week\"), Null, Text(\"telegram\"), Text(\"claude-test\"), Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null]\n\
+             sessions [Text(\"s2\"), Real(1760000600.0), Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null]\n\
              hud_mirror [Integer(1), Text(\"{k}\"), Text(\"Mac mini\"), Text(\"default\")]\n\
              hud_rows [Text(\"s1\"), Integer(0), Integer(1760000600000), Null, Integer(0)]\n\
              hud_rows [Text(\"s2\"), Integer(0), Integer(1760000600000), Null, Integer(0)]\n\
@@ -342,3 +342,22 @@ fn the_mirrors_of_a_machine_are_found_whatever_profile_each_is_of() {
 
 #[path = "live_tests.rs"]
 mod live;
+
+/// Ticket 80: a mirror made before the far count of messages was copied
+/// gains the column when it is claimed again, once; its rows say none.
+#[test]
+fn an_older_mirror_gains_the_count_of_messages_once() {
+    let home = tempfile::tempdir().unwrap();
+    let (db, _) = mirror(&home, "Mac mini");
+    db.execute_batch("ALTER TABLE sessions DROP COLUMN message_count")
+        .unwrap();
+    let has = |db: &Connection| {
+        crate::transcript::sql_columns(db, "sessions")
+            .unwrap()
+            .contains("message_count")
+    };
+    assert!(!has(&db));
+    assert!(claim(&db, &key(), &Profile::Default, "Mac mini").unwrap());
+    assert!(has(&db));
+    assert!(!claim(&db, &key(), &Profile::Default, "Mac mini").unwrap());
+}

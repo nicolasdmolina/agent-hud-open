@@ -33,8 +33,10 @@ use super::machine::Machine;
 use super::poll::Poll;
 use super::state::Gateway;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use watch::Seen;
 
+mod held;
 mod watch;
 pub(super) use watch::Watch;
 
@@ -53,6 +55,8 @@ pub struct Turn {
     pub generation: u64,
     /// Whether it ended; else it started.
     pub ended: bool,
+    /// It ended with no model output: told only on proof (`held.rs`).
+    pub no_model: bool,
 }
 
 impl Turn {
@@ -85,6 +89,9 @@ impl Turn {
         if let Some(machine) = machine {
             data["machine"] = json!(machine);
         }
+        if self.ended && self.no_model {
+            data["noModelOutput"] = json!(true);
+        }
         crate::HookEvent {
             source: super::super::AGENT.id.to_owned(),
             session_id: self.session.hud_id(),
@@ -104,6 +111,11 @@ pub(super) struct Turns {
     seen: BTreeMap<SessionRef, Cursor>,
     /// The turns read and not yet taken.
     told: Vec<Turn>,
+    /// Ends that may have had no model output, until a list says.
+    held: Vec<held::Held>,
+    /// The turns of each session an output event was read for, until
+    /// their end is read: a quiet end of one of them is no candidate.
+    spoke: BTreeMap<SessionRef, BTreeSet<u64>>,
 }
 
 impl Turns {
@@ -120,6 +132,8 @@ impl Turns {
     /// stream is seen again is not known to have happened since.
     pub(super) fn forget(&mut self) {
         self.seen.clear();
+        self.spoke.clear();
+        self.release();
     }
     /// What a poll that begins now takes with it.
     pub(super) fn watch(&self) -> Option<Watch> {
@@ -162,6 +176,7 @@ impl Gateway {
         let Some(watch) = &poll.turns else {
             return;
         };
+        let mut read = Vec::new();
         for (at, stream) in &watch.streams {
             let Some(epoch) = &stream.epoch else {
                 continue;
@@ -173,17 +188,31 @@ impl Gateway {
                         continue;
                     };
                     let after = stream.events.range(seen.seq.saturating_add(1)..);
-                    for (_, &(generation, ended)) in after {
+                    let after: Vec<_> = after.map(|(_, event)| *event).collect();
+                    for &(generation, event) in &after {
+                        // What a turn said or did is kept until its end
+                        // is read, in this poll or a later one.
+                        let spoke = self.turns.spoke.entry(at.clone()).or_default();
+                        let (ended, quiet) = match event {
+                            Seen::Started => (false, false),
+                            Seen::Ended { quiet } => (true, !spoke.remove(&generation) && quiet),
+                            Seen::Output => {
+                                spoke.insert(generation);
+                                continue;
+                            }
+                        };
                         // A turn that started or ended adds to what its
                         // session has used (`sample.rs`).
                         self.owed.owe(at);
                         let (session, epoch) = (at.clone(), epoch.clone());
-                        self.turns.told.push(Turn {
+                        let turn = Turn {
                             session,
                             epoch,
                             generation,
                             ended,
-                        });
+                            no_model: false,
+                        };
+                        read.push((turn, quiet));
                     }
                     seen.seq = seen.seq.max(through);
                 }
@@ -194,8 +223,12 @@ impl Gateway {
                     };
                     let epoch = epoch.clone();
                     self.turns.seen.insert(at.clone(), Cursor { epoch, seq });
+                    self.turns.spoke.remove(at);
                 }
             }
+        }
+        for (turn, quiet) in read {
+            self.turns.tell(turn, quiet, self.polls);
         }
         let extra = self.turns.told.len().saturating_sub(KEPT);
         self.turns.told.drain(..extra);
@@ -206,5 +239,6 @@ impl Gateway {
     pub(super) fn keep_watched(&mut self) {
         let listed = &self.listed;
         self.turns.seen.retain(|at, _| listed.contains_key(at));
+        self.turns.spoke.retain(|at, _| listed.contains_key(at));
     }
 }

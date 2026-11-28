@@ -74,8 +74,13 @@ impl Shared {
         for turn in turns {
             let word = if turn.ended { "ended" } else { "started" };
             let (session, id) = (turn.session.hud_id(), turn.id());
+            let quiet = if turn.no_model {
+                " no-model-output"
+            } else {
+                ""
+            };
             self.log
-                .line(&format!("turn {word} session={session} turn={id}"));
+                .line(&format!("turn {word} session={session} turn={id}{quiet}"));
             told(turn.hook_event(seen_ms, label.as_deref()));
         }
     }

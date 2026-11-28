@@ -771,3 +771,20 @@ fn verifier_codex_review_subagent_without_parent_must_be_silent() {
 }
 
 mod named_card;
+
+/// Ticket 80: a turn its client proved ran no model is decided with no
+/// sound, once; the session's next turn sounds as any.
+#[test]
+fn a_turn_proved_to_run_no_model_makes_no_sound() {
+    let mut tracker = started();
+    let mut island = completed("s2", "turn-1");
+    island["items"][0]["noModelOutput"] = json!(true);
+    assert!(look(&mut tracker, &island, &[], &on(), T + 1).is_empty());
+    assert!(look(&mut tracker, &island, &[], &on(), T + 2).is_empty());
+    // Decided, so the same turn read later without the fact is silent too.
+    let plain = completed("s2", "turn-1");
+    assert!(look(&mut tracker, &plain, &[], &on(), T + 3).is_empty());
+    let next = completed("s2", "turn-2");
+    let alerts = look(&mut tracker, &next, &[], &on(), T + 4);
+    assert_eq!(alerts, [("finished".into(), "s2".into(), "Hero".into())]);
+}

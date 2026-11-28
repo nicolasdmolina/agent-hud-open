@@ -345,6 +345,7 @@ fn the_history_write_and_live_samples_count_each_token_once() {
                 Cell::Null,
                 at(5),
                 Cell::Null,
+                Cell::Int(2),
             ],
             usage: usage.iter().map(row).collect(),
         }

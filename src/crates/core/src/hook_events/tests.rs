@@ -201,3 +201,35 @@ fn a_row_only_hooks_made_says_the_machine_its_fact_names() {
     assert_eq!(row("far")["liveFacts"]["outcome"], "completed");
     assert!(row("near").get("machine").is_none());
 }
+
+/// Ticket 80: a completion's "no model output" is a fact of that turn
+/// alone: the next completion without it clears it.
+#[test]
+fn no_model_output_belongs_to_one_turn() {
+    let at = 1_792_470_000_000i64;
+    let event = |at: i64, data: Value| HookEvent {
+        source: "cursor".into(),
+        session_id: "cursor:c1".into(),
+        kind: "completion".into(),
+        at_ms: at,
+        data,
+    };
+    let mut evidence = HookEvidence::default();
+    let facts = |evidence: &HookEvidence, now: i64| {
+        let mut session =
+            json!({"source":"cursor","id":"cursor:c1","state":"idle","updatedAt":iso(at - 60_000)});
+        evidence.overlay(&mut session, now, None, None);
+        session["liveFacts"].clone()
+    };
+    let quiet = json!({"turnId":"g1","noModelOutput":true});
+    assert!(evidence.ingest(&[event(at, quiet)], at));
+    let first = facts(&evidence, at + 1_000);
+    assert_eq!(
+        (first["turnId"].clone(), first["noModelOutput"].clone()),
+        (json!("g1"), json!(true))
+    );
+    assert!(evidence.ingest(&[event(at + 5_000, json!({"turnId":"g2"}))], at + 5_000));
+    let next = facts(&evidence, at + 6_000);
+    assert_eq!(next["turnId"], "g2");
+    assert!(next.get("noModelOutput").is_none(), "{next}");
+}

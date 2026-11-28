@@ -248,7 +248,7 @@ fn a_far_session_gets_its_row_from_the_live_list() {
     assert_eq!(mode(path.parent().unwrap()), 0o700);
     assert_eq!(mode(&fleet.data.join(mirror::ROOT)), 0o700);
     let rows = dump(&path);
-    assert!(rows.contains("sessions [Text(\"s-one\"), Real(1760000000.0), Text(\"Plan the week\"), Null, Text(\"telegram\"), Text(\"claude-test\"), Null, Null, Null, Null, Null, Null, Null, Null, Null, Null]"), "{rows}");
+    assert!(rows.contains("sessions [Text(\"s-one\"), Real(1760000000.0), Text(\"Plan the week\"), Null, Text(\"telegram\"), Text(\"claude-test\"), Null, Null, Null, Null, Null, Null, Null, Null, Null, Null, Null]"), "{rows}");
     assert!(
         rows.contains(&format!(
             "hud_mirror [Integer(1), Text(\"{key}\"), Text(\"Mini\"), Text(\"default\")]"

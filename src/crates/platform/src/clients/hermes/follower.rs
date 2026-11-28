@@ -252,8 +252,7 @@ impl Shared {
     pub(super) fn end(&self, why: End) {
         self.active.store(false, Ordering::Release);
         {
-            // Held while waking, so a pause that just saw it active is
-            // already waiting and hears this.
+            // Held while waking: a pause that just saw it active hears this.
             let (lock, stopping) = &self.stopping;
             let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
             stopping.notify_all();
@@ -263,8 +262,7 @@ impl Shared {
             return;
         }
         model.stopped = true;
-        // Whatever is being written right now is cut before this returns:
-        // nothing leaves once the follower has ended.
+        // What is being written is cut: nothing leaves once it has ended.
         model.cut_writing(|_| true);
         let now = crate::hooks::now_ms();
         let closing = match why {
@@ -283,6 +281,8 @@ impl Shared {
                 model.answered.clear();
             }
         }
+        model.gateway.release_turns();
+        self.turned(&mut model, now);
         model.taken.clear();
         model.waiters.clear();
         model.opened.clear();

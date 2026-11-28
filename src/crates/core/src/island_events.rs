@@ -101,6 +101,10 @@ impl Tracker {
             if let Some(label) = session.get("navigationLabel") {
                 event["navigationLabel"] = label.clone();
             }
+            // Decided as the turn ends and kept with it (`sound_alerts.rs`).
+            if session["liveFacts"]["noModelOutput"] == true {
+                event["noModelOutput"] = json!(true);
+            }
             self.push(&key, event);
         }
         let ids = quotas
