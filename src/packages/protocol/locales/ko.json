@@ -1550,5 +1550,6 @@
   "Approve automatically": "자동 승인",
   "Permission requests are allowed without asking. Questions and plans still wait for you.": "권한 요청은 묻지 않고 허용됩니다. 질문과 계획은 계속 사용자를 기다립니다.",
   "Needs Answer in the HUD.": "HUD에서 응답이 필요합니다.",
-  "Auto-approve": "자동 승인"
+  "Auto-approve": "자동 승인",
+  "Requests waiting: {{count}}": "대기 중인 요청: {{count}}"
 }

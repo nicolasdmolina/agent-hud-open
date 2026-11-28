@@ -36,8 +36,10 @@ mod worker;
 //   set_drag_cursor, global_pointer,     pointer and button state while hovering
 //     left_mouse_down, pointer_keys        or dragging
 //   edge_hud_unsupported                 what this host cannot do
-//   watch_page                           report a page whose process ended, and
-//                                          finished loads (recovery.rs)
+//   watch_page                           report a page whose process ended or
+//                                          that stopped answering, and finished
+//                                          loads (recovery.rs)
+//   reload_page                          load a lost page again
 // generic.rs holds the pieces that need only Tauri's own window API; a host
 // re-exports those until it has a native adapter.
 #[cfg(not(target_os = "macos"))]

@@ -74,7 +74,7 @@ pub(crate) fn apply(app: &tauri::AppHandle, state: Presentation) -> Result<(), S
     );
     tray.set_icon_with_as_template(Some(status_icon(&state)), false)
         .map_err(|e| e.to_string())?;
-    tray.set_title(Some(format!(" {value}")))
+    tray.set_title(Some(title(&value, state.waiting)))
         .map_err(|e| e.to_string())?;
     let name = &app.package_info().name;
     tray.set_tooltip(Some(tooltip(&state, name, &value)))
@@ -84,6 +84,26 @@ pub(crate) fn apply(app: &tauri::AppHandle, state: Presentation) -> Result<(), S
     tray.set_visible(state.visible).map_err(|e| e.to_string())?;
     *shown = Some(state);
     Ok(())
+}
+
+/// The item's text: the usage, and a dot with the number of requests that
+/// wait for an answer while any does.
+fn title(value: &str, waiting: usize) -> String {
+    if waiting == 0 {
+        format!(" {value}")
+    } else {
+        format!(" {value} · ●{waiting}")
+    }
+}
+
+/// The menu's first line while requests wait for an answer.
+fn waiting_line(state: &Presentation) -> Option<String> {
+    (state.waiting > 0).then(|| {
+        l10n::fill(
+            &tr_in(state.language, "Requests waiting: {{count}}"),
+            &[("count", &state.waiting)],
+        )
+    })
 }
 
 /// The item's tooltip, in the state's language. Agent HUD Fork (ticket 03):
@@ -104,6 +124,16 @@ fn tooltip(state: &Presentation, name: &str, value: &str) -> String {
 fn make_menu(app: &tauri::AppHandle, state: &Presentation) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     let language = state.language;
+    if let Some(line) = waiting_line(state) {
+        menu.append(&MenuItem::with_id(
+            app,
+            "tray-waiting",
+            line,
+            false,
+            None::<&str>,
+        )?)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     if state.entries.is_empty() {
         menu.append(&MenuItem::with_id(
             app,

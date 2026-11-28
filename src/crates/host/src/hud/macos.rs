@@ -19,6 +19,9 @@ mod displays;
 mod text_focus;
 pub(super) use displays::{measure_screens, screen};
 pub(super) use text_focus::{begin_text_focus, end_text_focus, TextFocusOrigin};
+#[path = "macos/page.rs"]
+mod page;
+pub(super) use page::{reload_page, watch_page};
 #[path = "macos/pointer.rs"]
 mod pointer;
 pub(super) use pointer::{global_pointer, left_mouse_down, pointer_keys, set_drag_cursor};
@@ -33,14 +36,6 @@ pub(super) fn native_drag() -> bool {
 
 pub(super) fn fixed_canvas() -> bool {
     false
-}
-
-/// Tauri itself reloads a WKWebView whose content process ended.
-pub(super) fn watch_page(
-    _window: &tauri::WebviewWindow,
-    _on_event: std::sync::Arc<dyn Fn(super::recovery::PageEvent) + Send + Sync>,
-) -> Result<(), String> {
-    Ok(())
 }
 
 /// The HUD is a nonactivating NSPanel, chosen before allocation.

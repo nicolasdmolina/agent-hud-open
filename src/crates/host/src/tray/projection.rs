@@ -16,6 +16,9 @@ pub(crate) struct Presentation {
     pub(super) entries: Vec<Entry>,
     /// The product's newer version, for New Version….
     pub(super) update: Option<String>,
+    /// Requests that wait for an answer (Agent HUD Fork, ticket 83): the item
+    /// says so itself, as a HUD that cannot draw shows no card.
+    pub(super) waiting: usize,
 }
 
 impl Default for Presentation {
@@ -30,6 +33,7 @@ impl Default for Presentation {
             levels: vec![],
             entries: vec![],
             update: None,
+            waiting: 0,
         }
     }
 }
@@ -194,5 +198,6 @@ pub(crate) fn project(
         },
         entries,
         update: update.map(str::to_owned),
+        waiting: snapshot["approvals"].as_array().map_or(0, Vec::len),
     }
 }

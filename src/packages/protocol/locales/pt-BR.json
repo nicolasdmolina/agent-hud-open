@@ -1616,5 +1616,6 @@
   "Approve automatically": "Aprovar automaticamente",
   "Permission requests are allowed without asking. Questions and plans still wait for you.": "Pedidos de permissão são permitidos sem perguntar. Perguntas e planos continuam esperando por você.",
   "Needs Answer in the HUD.": "Requer Responder no HUD.",
-  "Auto-approve": "Aprovação automática"
+  "Auto-approve": "Aprovação automática",
+  "Requests waiting: {{count}}": "Solicitações aguardando: {{count}}"
 }

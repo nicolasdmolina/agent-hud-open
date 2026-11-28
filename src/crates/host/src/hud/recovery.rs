@@ -1,8 +1,10 @@
-//! Brings a HUD back after its page process dies. WebView2 then fills the
-//! window with its own opaque error page, which on the transparent HUD canvas
-//! is a white box over most of the screen until the app quits. So the HUD hides
-//! at once, reloads, and shows again when the page has loaded; reloads that
-//! keep failing wait longer and longer, with the HUD out of the way meanwhile.
+//! Brings a HUD back after its page process dies or its page stops answering.
+//! WebView2 then fills the window with its own opaque error page, which on the
+//! transparent HUD canvas is a white box over most of the screen until the app
+//! quits; a WKWebView page that waits on a suspended graphics process draws
+//! nothing and never wakes (Agent HUD Fork, ticket 83). So the HUD hides at
+//! once, reloads, and shows again when the page has loaded; reloads that keep
+//! failing wait longer and longer, with the HUD out of the way meanwhile.
 use std::{
     sync::{Arc, PoisonError},
     thread,
@@ -21,8 +23,12 @@ use super::{
 pub(super) enum PageEvent {
     /// The page's process ended or stopped responding.
     Lost(&'static str),
-    /// A top-level load finished: true when it succeeded.
+    /// A top-level load finished, or the page answered: true when it succeeded.
     Loaded(bool),
+    /// The page did not answer the host's question in time.
+    Silent,
+    /// The page answered: whether it holds a HUD scene.
+    Drawing(bool),
 }
 
 /// The wait before each reload while losses follow one another.
@@ -37,6 +43,8 @@ const WAITS: [Duration; 5] = [
 const SETTLED: Duration = Duration::from_secs(600);
 /// A reload that has not loaded by then counts as another loss.
 const LOAD_LIMIT: Duration = Duration::from_secs(30);
+/// A shown HUD whose page holds no scene this many answers in a row is lost.
+const EMPTY_LIMIT: u8 = 4;
 
 /// The page behind one HUD window.
 #[derive(Default)]
@@ -49,6 +57,8 @@ pub(super) struct Page {
     attempt: u64,
     losses: usize,
     up_since: Option<Instant>,
+    /// Answers in a row from a shown HUD's page that held no scene.
+    empty: u8,
 }
 
 #[derive(Debug, PartialEq)]
@@ -77,6 +87,18 @@ impl Page {
         self.reloading = false;
         self.up_since = None;
         Some(wait)
+    }
+
+    /// An answer from the page: true once a shown HUD's page has held no
+    /// scene `EMPTY_LIMIT` times in a row. A hidden HUD or one already lost is
+    /// not judged.
+    fn drawing(&mut self, drawn: bool, shown: bool) -> bool {
+        if drawn || !shown || self.lost {
+            self.empty = 0;
+            return false;
+        }
+        self.empty += 1;
+        self.empty >= EMPTY_LIMIT
     }
 
     /// Marks a reload as asked for and numbers it; None when there is nothing to reload.
@@ -129,6 +151,17 @@ pub(super) fn watch(app: &tauri::AppHandle, window: &tauri::WebviewWindow, label
                 match event {
                     PageEvent::Lost(reason) => lost(&app, &owner, reason),
                     PageEvent::Loaded(success) => loaded(&app, &owner, success),
+                    PageEvent::Silent => {
+                        // A hidden page may be slow to answer; a lost one is being reloaded.
+                        if judged(&owner, |_, shown| shown) {
+                            lost(&app, &owner, "stopped answering");
+                        }
+                    }
+                    PageEvent::Drawing(drawn) => {
+                        if judged(&owner, |page, shown| page.drawing(drawn, shown)) {
+                            lost(&app, &owner, "draws nothing");
+                        }
+                    }
                 }
             }
         });
@@ -136,6 +169,15 @@ pub(super) fn watch(app: &tauri::AppHandle, window: &tauri::WebviewWindow, label
     if let Err(error) = host::watch_page(window, on_event) {
         eprintln!("Agent HUD page watch: {error}");
     }
+}
+
+/// What `judge` says of the page, given whether its HUD is shown; never of a
+/// page already lost.
+fn judged(owner: &Shared, judge: impl FnOnce(&mut Page, bool) -> bool) -> bool {
+    let mut state = owner.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let shown = state.config.as_ref().is_some_and(|config| config.visible);
+    let lost = state.page.lost;
+    judge(&mut state.page, shown) && !lost
 }
 
 fn owner(app: &tauri::AppHandle, label: &str) -> Option<Arc<Shared>> {
@@ -163,7 +205,7 @@ fn lost(app: &tauri::AppHandle, owner: &Shared, reason: &str) {
         let reloaded = app
             .get_webview_window(&owner.label)
             .ok_or_else(|| "the window is gone".to_owned())
-            .and_then(|window| window.reload().map_err(|error| error.to_string()));
+            .and_then(|window| host::reload_page(&window));
         if let Err(error) = reloaded {
             eprintln!("Agent HUD page reload: {error}");
             reason = "could not be reloaded";
@@ -280,6 +322,24 @@ mod tests {
         assert_eq!(page.finish(true, now), Finished::Back);
         assert!(!page.lost);
         assert_eq!(page.finish(false, now), Finished::Ignored);
+    }
+
+    #[test]
+    fn a_shown_page_without_a_scene_is_lost_after_some_answers() {
+        let mut page = Page::default();
+        for _ in 1..EMPTY_LIMIT {
+            assert!(!page.drawing(false, true));
+        }
+        assert!(page.drawing(false, true));
+        // A scene, a hidden HUD or a page already lost starts the count over.
+        for reset in [(true, true), (false, false)] {
+            assert!(!page.drawing(reset.0, reset.1));
+            assert!(!page.drawing(false, true));
+        }
+        page.lose(Instant::now());
+        for _ in 0..EMPTY_LIMIT {
+            assert!(!page.drawing(false, true));
+        }
     }
 
     #[test]

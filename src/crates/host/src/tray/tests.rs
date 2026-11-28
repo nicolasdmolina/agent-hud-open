@@ -143,3 +143,25 @@ fn the_tooltip_names_this_app_in_every_language() {
     assert!(first.starts_with("Agent HUD Fork · "), "{first}");
     assert!(first.ends_with("—"), "{first}");
 }
+
+#[test]
+fn the_item_says_how_many_requests_wait() {
+    let snapshot = |approvals: serde_json::Value| json!({"language": "en", "quotas": [], "billing": [], "providers": [], "approvals": approvals, "sessions": []});
+    let none = project(&snapshot(json!([])), &[], true, false, false, None, 0);
+    assert_eq!(none.waiting, 0);
+    assert_eq!(title("40%", none.waiting), " 40%");
+    assert_eq!(waiting_line(&none), None);
+    let two = project(
+        &snapshot(json!([{"id": "a"}, {"id": "b"}])),
+        &[],
+        true,
+        false,
+        false,
+        None,
+        0,
+    );
+    assert_eq!(title("40%", two.waiting), " 40% · ●2");
+    assert_eq!(waiting_line(&two).as_deref(), Some("Requests waiting: 2"));
+    // The item is drawn again when the count changes.
+    assert!(none != two);
+}
