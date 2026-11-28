@@ -12,6 +12,10 @@ mod page;
 pub(super) use displays::{measure_screens, screen};
 pub(super) use page::watch_page;
 
+pub(super) fn reload_page(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window.reload().map_err(|error| error.to_string())
+}
+
 /// Windows reports global physical desktop pixels, with a per-window DPI scale.
 pub(super) const GLOBAL_POINTS: bool = false;
 pub(super) const COORDINATE_SPACE: &str = "monitor-scaled-physical-top-left";

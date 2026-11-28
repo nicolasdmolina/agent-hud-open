@@ -78,6 +78,10 @@ pub(super) fn watch_page(
     Ok(())
 }
 
+pub(super) fn reload_page(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window.reload().map_err(|error| error.to_string())
+}
+
 /// Runs `job` with the window's GTK toplevel and WebView on the GTK thread and
 /// waits for it. Tauri runs it in place when already on that thread.
 fn on_gtk<T: Send + 'static>(
