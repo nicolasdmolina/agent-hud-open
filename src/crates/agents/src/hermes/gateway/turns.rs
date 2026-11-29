@@ -19,6 +19,11 @@
 //! gateway restarts. And a stream that moved is no evidence by itself:
 //! where Hermes no longer keeps an event, that event is not told.
 //!
+//! A session that leaves the live list is read on from its place once
+//! more, in the poll whose list left it out (ticket 87): a scheduled
+//! job's session can leave as its turn ends, before a poll read the end.
+//! What that read finds is told as above; then the place goes.
+//!
 //! What is told carries no time. Hermes's events have none, and when an
 //! event was read is not when its turn ended: a look can fail for a long
 //! while and the end be read much later.
@@ -195,15 +200,24 @@ impl Gateway {
                         let spoke = self.turns.spoke.entry(at.clone()).or_default();
                         let (ended, quiet) = match event {
                             Seen::Started => (false, false),
-                            Seen::Ended { quiet } => (true, !spoke.remove(&generation) && quiet),
+                            // What earlier turns said goes with this end:
+                            // one whose end was never read keeps nothing.
+                            Seen::Ended { quiet } => {
+                                let said = spoke.remove(&generation);
+                                spoke.retain(|turn| *turn > generation);
+                                (true, !said && quiet)
+                            }
                             Seen::Output => {
                                 spoke.insert(generation);
                                 continue;
                             }
                         };
                         // A turn that started or ended adds to what its
-                        // session has used (`sample.rs`).
-                        self.owed.owe(at);
+                        // session has used (`sample.rs`), where it is
+                        // still listed: none is asked of one that left.
+                        if self.listed.contains_key(at) {
+                            self.owed.owe(at);
+                        }
                         let (session, epoch) = (at.clone(), epoch.clone());
                         let turn = Turn {
                             session,
@@ -234,11 +248,20 @@ impl Gateway {
         self.turns.told.drain(..extra);
     }
 
-    /// A session that left the live list has no place: listed again, it
-    /// is seen for the first time.
+    /// A session that left the live list has no place once what was read
+    /// of it before it left is told: listed again, it is seen for the
+    /// first time.
     pub(super) fn keep_watched(&mut self) {
         let listed = &self.listed;
         self.turns.seen.retain(|at, _| listed.contains_key(at));
         self.turns.spoke.retain(|at, _| listed.contains_key(at));
+    }
+}
+
+#[cfg(test)]
+impl Gateway {
+    /// How many turns of `at` are kept as ones that spoke, for the tests.
+    pub(super) fn spoke(&self, at: &SessionRef) -> usize {
+        self.turns.spoke.get(at).map_or(0, BTreeSet::len)
     }
 }

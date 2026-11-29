@@ -29,6 +29,9 @@ pub struct Stream {
     /// What `session.stats` says of it; where it is no object, the zeros
     /// Hermes answers for a session it holds no agent for.
     pub stats: Value,
+    /// Hermes still holds it and reads its stream, but the live list
+    /// leaves it out: a closed session (ticket 87).
+    pub unlisted: bool,
 }
 
 impl Stream {
@@ -155,7 +158,7 @@ impl Hermes {
                 let rows: Vec<Value> = self
                     .streams
                     .iter()
-                    .filter(|((of, _), _)| of == profile)
+                    .filter(|((of, _), stream)| of == profile && !stream.unlisted)
                     .map(|((_, id), stream)| {
                         let mut row = json!({"id": id, "status": stream.status()});
                         for (key, value) in stream.row.as_object().into_iter().flatten() {

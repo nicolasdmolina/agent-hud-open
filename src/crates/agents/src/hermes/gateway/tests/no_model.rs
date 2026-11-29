@@ -216,3 +216,62 @@ fn a_later_turn_waits_behind_a_held_end() {
     let all = [(1, true, false), (2, false, false), (2, true, false)];
     assert_eq!(told(&mut g, &mut h, 3_000), all);
 }
+
+/// N6 of ticket 80: what is kept of turns that spoke stays small. Turns
+/// that spoke and whose end was never read are let go of at the end of
+/// a later turn.
+#[test]
+fn turns_that_spoke_and_never_ended_are_let_go_of_at_a_later_end() {
+    let (mut g, mut h) = seen(json!(0));
+    let at = g.session(&verify(), S).unwrap();
+    let mut now = 2_000;
+    for batch in 0..20 {
+        for turn in batch * 100 + 1..=batch * 100 + 100 {
+            h.publish(&verify(), S, "message.start", turn, json!({}));
+            h.publish(
+                &verify(),
+                S,
+                "tool.start",
+                turn,
+                json!({"name": "terminal"}),
+            );
+        }
+        told(&mut g, &mut h, now);
+        now += 1_000;
+    }
+    assert_eq!(g.spoke(&at), 2_000);
+    runs(&mut h, 2_001, &[], "[SILENT]");
+    told(&mut g, &mut h, now);
+    assert_eq!(g.spoke(&at), 0);
+}
+
+/// N7 of ticket 80: a session that leaves the list keeps nothing of the
+/// turns that spoke in it.
+#[test]
+fn a_session_that_leaves_the_list_keeps_no_turn_that_spoke() {
+    let (mut g, mut h) = seen(json!(0));
+    let at = g.session(&verify(), S).unwrap();
+    h.publish(&verify(), S, "message.start", 1, json!({}));
+    h.publish(&verify(), S, "tool.start", 1, json!({"name": "terminal"}));
+    assert_eq!(told(&mut g, &mut h, 2_000), [(1, false, false)]);
+    assert_eq!(g.spoke(&at), 1);
+    h.stream(&verify(), S).unlisted = true;
+    assert_eq!(told(&mut g, &mut h, 3_000), []);
+    assert_eq!(g.spoke(&at), 0);
+}
+
+/// N7 of ticket 80: what a turn said in one stream says nothing of the
+/// turn of the same number in the stream that replaced it.
+#[test]
+fn a_new_stream_keeps_no_turn_that_spoke_in_the_old_one() {
+    let (mut g, mut h) = seen(json!(0));
+    h.publish(&verify(), S, "message.start", 1, json!({}));
+    h.publish(&verify(), S, "tool.start", 1, json!({"name": "terminal"}));
+    assert_eq!(told(&mut g, &mut h, 2_000), [(1, false, false)]);
+    // Hermes lost the stream's counters: a new epoch, counting from 1.
+    h.new_epoch(&verify(), S, "epoch-2");
+    assert_eq!(told(&mut g, &mut h, 3_000), []);
+    runs(&mut h, 1, &[], "[SILENT]");
+    assert_eq!(told(&mut g, &mut h, 4_000), [(1, false, false)]);
+    assert_eq!(told(&mut g, &mut h, 5_000), [(1, true, true)]);
+}
