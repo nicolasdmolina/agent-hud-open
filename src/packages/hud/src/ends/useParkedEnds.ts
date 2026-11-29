@@ -8,6 +8,7 @@ import {
   keepWaiting,
   parkCard,
   TAIL_FADE_MS,
+  unparkRequests,
   type ParkedCard,
 } from "./end-queue";
 import type { EndsLink } from "./ends-link";
@@ -88,6 +89,11 @@ export function useParkedEnds({
     [share],
   );
   const drop = useCallback((id: string) => dropAll([id]), [dropAll]);
+  /** These requests leave this screen's head; the other screens keep theirs. */
+  const unpark = useCallback(
+    (ids: string[]) => setParked((ends) => unparkRequests(ends, ids)),
+    [],
+  );
   const clear = () => dropAll(parked.tail.map((item) => item.id));
   /** This screen shows these cards and will park them. */
   const claim = useCallback(
@@ -104,6 +110,7 @@ export function useParkedEnds({
     message,
     fade,
     park,
+    unpark,
     pick: setPicked,
     drop,
     clear,

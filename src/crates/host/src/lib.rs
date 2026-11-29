@@ -135,6 +135,7 @@ pub fn run_with_options(
                 hud::hud_set_depth,
                 hud::hud_drag_start,
                 hud::hud_text_focus,
+                hud::hud_page_reloaded,
                 inspect::inspect_request,
                 auxiliary::hud_show_main,
                 auxiliary::quit_app,
@@ -253,6 +254,7 @@ pub fn run_with_options(
             app.manage(tray::TrayState::default());
             tray::install(app)?;
             screens::install(app)?;
+            hud::watch_lab_trigger(app.handle());
             shell::install(app.handle());
             coordinator::start(app.handle())?;
             // Keep the claimed lock throughout setup, but accept handovers

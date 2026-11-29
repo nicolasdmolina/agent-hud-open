@@ -14,7 +14,9 @@ import {
   fadeOldest,
   keepWaiting,
   parkCard,
+  reopenedOnScreenBack,
   TAIL_LIMIT,
+  unparkRequests,
 } from "../src/ends/end-queue.ts";
 import { simplePanelRect } from "../src/scene/simple-panel.ts";
 
@@ -287,4 +289,20 @@ test("the clipboard's end takes the tail's place, or sits past it, and the notch
   );
   assert.equal(two.wings.tail, one.wings.tail + two.thick + 6);
   assert.ok(two.clip.x + two.thick <= notch.x + notch.width + two.wings.tail);
+});
+
+test("the screen coming back takes the waiting requests out of the head on the pointer's screen", () => {
+  const ends = { head: ["a", "b"], tail: [] };
+  assert.deepEqual(reopenedOnScreenBack(ends.head, true, false), ["a", "b"]);
+  assert.deepEqual(unparkRequests(ends, ["a", "b"]).head, []);
+  // Another screen keeps them parked, and an open head shows them already.
+  assert.deepEqual(reopenedOnScreenBack(ends.head, false, false), []);
+  assert.deepEqual(reopenedOnScreenBack(ends.head, true, true), []);
+  // Back at the head after its moment, once.
+  const again = parkCard(unparkRequests(ends, ["a"]), {
+    type: "request",
+    id: "a",
+  });
+  assert.deepEqual(again.head, ["b", "a"]);
+  assert.equal(unparkRequests(ends, []), ends);
 });

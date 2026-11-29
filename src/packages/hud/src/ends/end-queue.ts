@@ -83,3 +83,24 @@ export function keepWaiting(
   const head = ends.head.filter((id) => waiting.includes(id));
   return head.length === ends.head.length ? ends : { ...ends, head };
 }
+
+/** These requests leave the head: they show as cards again (the screen came
+ * back), and park again after their moment. */
+export function unparkRequests(
+  ends: EndQueues,
+  ids: readonly string[],
+): EndQueues {
+  const head = ends.head.filter((id) => !ids.includes(id));
+  return head.length === ends.head.length ? ends : { ...ends, head };
+}
+
+/** The requests the screen opens again when it comes back: those waiting in
+ * the head, on the screen with the pointer, unless its head's panel is open
+ * and shows them already. */
+export function reopenedOnScreenBack(
+  head: readonly string[],
+  underPointer: boolean,
+  headOpen: boolean,
+): string[] {
+  return underPointer && !headOpen ? [...head] : [];
+}

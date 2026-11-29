@@ -28,6 +28,7 @@ import { SettingsWindow } from "./settings/SettingsWindow";
 import { SourceMenu } from "./SourceMenu";
 import { StatisticsWindow } from "./StatisticsWindow";
 import { hudEndsLink } from "./lib/hud-ends-link";
+import { hudScreenBack } from "./lib/hud-screen-back";
 import { hudInspect } from "./lib/hud-inspect";
 import "./lib/animation-handlers";
 
@@ -144,6 +145,7 @@ function AppContent({
   const panelServices: PanelServices = {
     sources: snapshot?.sourcePreferences ?? store.sources,
     ends: surface ? hudEndsLink : undefined,
+    screenBack: surface ? hudScreenBack : undefined,
     inspect: surface ? hudInspect : undefined,
     openSession: async (session) => {
       try {

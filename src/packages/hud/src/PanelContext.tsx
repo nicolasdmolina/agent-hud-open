@@ -70,6 +70,9 @@ export interface PanelServices {
   sources?: Record<string, SourcePreferences>;
   /** The other screens' HUDs, for one set of dock ends on all of them. */
   ends?: EndsLink;
+  /** Hears the screen come back (an unlock, its displays waking unlocked, or
+   * the host reloading this HUD's lost page); returns the way to stop. */
+  screenBack?: (handle: () => void) => () => void;
   /** The clipboard bubble's window, kept by the host for every screen. */
   inspect?: InspectServices;
   draft?: {

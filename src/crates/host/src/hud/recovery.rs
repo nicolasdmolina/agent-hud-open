@@ -59,6 +59,8 @@ pub(super) struct Page {
     up_since: Option<Instant>,
     /// Answers in a row from a shown HUD's page that held no scene.
     empty: u8,
+    /// The host reloaded the page and the new page has not asked yet.
+    reloaded: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -107,8 +109,15 @@ impl Page {
             return None;
         }
         self.reloading = true;
+        self.reloaded = true;
         self.attempt += 1;
         Some(self.attempt)
+    }
+
+    /// Whether the host reloaded this page since it last asked: the page then
+    /// opens again the requests still waiting (`hud_page_reloaded`).
+    pub(super) fn take_reloaded(&mut self) -> bool {
+        std::mem::take(&mut self.reloaded)
     }
 
     /// Whether this reload is still waiting for its page to load.
@@ -267,6 +276,16 @@ fn loaded(app: &tauri::AppHandle, owner: &Shared, success: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reloaded_page_is_told_once_that_it_was_reloaded() {
+        let mut page = Page::default();
+        assert!(!page.take_reloaded());
+        page.lose(Instant::now());
+        page.start_reload();
+        assert!(page.take_reloaded());
+        assert!(!page.take_reloaded());
+    }
 
     #[test]
     fn losses_in_a_row_wait_longer_and_longer() {
