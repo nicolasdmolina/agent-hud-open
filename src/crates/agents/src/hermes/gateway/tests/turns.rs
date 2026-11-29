@@ -64,6 +64,7 @@ fn said(turns: &[Turn]) -> Vec<(String, u64, bool)> {
             epoch: _,
             generation,
             ended,
+            no_model: _,
         } = turn;
         (session.id().to_owned(), *generation, *ended)
     };
@@ -498,6 +499,7 @@ fn positions_decide_no_card() {
             .args(["hermes::gateway::tests::", "--test-threads", "2"])
             // These tests need the looks as they are, and one times a fold.
             .args(["--skip", "hermes::gateway::tests::turns"])
+            .args(["--skip", "hermes::gateway::tests::no_model"])
             .args(["--skip", "hermes::gateway::tests::cost"])
             .output()
             .unwrap();

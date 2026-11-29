@@ -61,7 +61,7 @@ fn tables() -> String {
     let typed = |column: &&str| {
         let kind = match *column {
             "started_at" | "ended_at" | "last_activity_at" | "first_seen" | "last_seen" => "REAL",
-            name if name.ends_with("_tokens") => "INTEGER",
+            name if name.ends_with("_tokens") || name == "message_count" => "INTEGER",
             _ => "TEXT",
         };
         format!("{column} {kind}")
@@ -131,6 +131,11 @@ pub fn claim(
     let its = identity(db)?.ok_or_else(refused)?;
     if its.key != key.stored() || its.profile != *profile {
         return Err(refused());
+    }
+    // A mirror made before ticket 80 lacks the count of messages.
+    if !crate::transcript::sql_columns(db, "sessions")?.contains("message_count") {
+        db.execute("ALTER TABLE sessions ADD COLUMN message_count INTEGER", [])?;
+        changed = true;
     }
     if its.label != label {
         changed |= db.execute("UPDATE hud_mirror SET label=?1", [label])? > 0;

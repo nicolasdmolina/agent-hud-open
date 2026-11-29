@@ -30,8 +30,48 @@ pub(super) struct Stream {
     pub(super) looked: Option<u64>,
     /// The latest event a read of this poll reached.
     pub(super) through: Option<u64>,
-    /// The turn events read, by their place: the turn, and whether it ended.
-    pub(super) events: BTreeMap<u64, (u64, bool)>,
+    /// The turn events read, by their place: the turn, and what it was.
+    pub(super) events: BTreeMap<u64, (u64, Seen)>,
+}
+
+/// One event of a turn, as far as the turns are concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Seen {
+    Started,
+    /// It ended. `quiet`: its reply is empty or Hermes's `[SILENT]`, and
+    /// it completed. A model can answer `[SILENT]` too, so this alone
+    /// proves nothing (`turns.rs`, `Held`).
+    Ended {
+        quiet: bool,
+    },
+    /// The model said or did something: reply text, thinking, a tool.
+    Output,
+}
+
+impl Seen {
+    fn of(kind: &str, payload: &Value) -> Option<Self> {
+        let output = [
+            "message.delta",
+            "message.interim",
+            "thinking.",
+            "reasoning.",
+            "tool.",
+        ]
+        .iter()
+        .chain(&["subagent.", "agent.step", "moa."])
+        .any(|word| kind == *word || (word.ends_with('.') && kind.starts_with(word)));
+        Some(match kind {
+            "message.start" => Self::Started,
+            "message.complete" => {
+                let text = payload["text"].as_str().map(str::trim);
+                let quiet =
+                    matches!(text, Some("" | "[SILENT]")) && payload["status"] == "complete";
+                Self::Ended { quiet }
+            }
+            _ if output => Self::Output,
+            _ => return None,
+        })
+    }
 }
 
 /// Where a stream is, by one answer to `session.events.since`: its epoch,
@@ -63,15 +103,13 @@ impl Stream {
             return;
         }
         let events = result["events"].as_array().map_or(&[][..], Vec::as_slice);
-        for seen in events.iter().filter_map(event) {
-            let ended = match seen.kind {
-                "message.start" => false,
-                "message.complete" => true,
-                _ => continue,
+        for read in events.iter().filter_map(event) {
+            let Some(seen) = Seen::of(read.kind, read.payload) else {
+                continue;
             };
-            let at = seen.at.filter(|at| at.epoch == epoch);
-            if let (Some(at), Some(turn)) = (at, seen.generation) {
-                self.events.insert(at.seq, (turn, ended));
+            let at = read.at.filter(|at| at.epoch == epoch);
+            if let (Some(at), Some(turn)) = (at, read.generation) {
+                self.events.insert(at.seq, (turn, seen));
             }
         }
         self.through = self.through.max(Some(latest));

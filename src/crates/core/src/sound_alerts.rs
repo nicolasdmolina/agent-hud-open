@@ -1,11 +1,10 @@
 //! Which moments deserve a sound, decided once each: a session that starts
-//! waiting on the user (`needs-you`) and a turn that ends (`finished`).
-//! Steps and tool calls make none. Core only decides; the host plays the
-//! named sound for each alert id it has not played yet.
+//! waiting on the user (`needs-you`) and a turn that ends (`finished`). No
+//! step, tool call or turn its client proved ran no model makes one. Core
+//! only decides; the host plays each alert id it has not played yet.
 //!
-//! Several requests that newly wait in one session at the same look make one
-//! `needs-you`, not one each: one ping per session per look. Every one of
-//! them is decided then, so none sounds on its own later.
+//! One look makes one `needs-you` per session however many requests newly
+//! wait in it, and decides them all, so none sounds on its own later.
 use super::*;
 
 mod asks;
@@ -134,7 +133,8 @@ impl Tracker {
                 continue;
             };
             let id = format!("finished:{source}:{session}:{turn}");
-            if self.first(&id, now) && !children.contains(&(source, session)) {
+            let quiet = event["noModelOutput"] == true || children.contains(&(source, session));
+            if self.first(&id, now) && !quiet {
                 alerts.push(Alert {
                     kind: "finished",
                     source: event["source"].clone(),

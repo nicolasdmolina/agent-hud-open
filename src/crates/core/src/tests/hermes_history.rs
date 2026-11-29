@@ -61,6 +61,7 @@ fn far_session(id: &str, usage: &[(&str, &str, i64)], print: &str) -> Session {
             Cell::Real(now - 30.0),
             Cell::Real(now - 30.0),
             Cell::Null,
+            Cell::Int(2),
         ],
         usage: usage.iter().map(row).collect(),
     }

@@ -89,6 +89,12 @@ impl<'a> Sessions<'a> {
         // message, in this machine's database. A mirror holds no messages.
         let m = sql_columns(db, "messages").unwrap_or_default();
         let replies = mirror.is_none() && m.contains("session_id") && m.contains("role");
+        // A mirror says how many messages the far store held for a session
+        // at its read (ticket 80): none is no reply.
+        let messages = match &mirror {
+            Some(_) => sql_column(&s, "s", "message_count", "NULL"),
+            None => "NULL".to_owned(),
+        };
         // A `state.db` under a Hermes home is this machine's, and its folder
         // says whose: a named profile's in `profiles/<name>`, else the default
         // profile's of whatever root holds it. A mirror's own table says whose
@@ -100,7 +106,7 @@ impl<'a> Sessions<'a> {
         Ok(Self {
             db,
             select: format!(
-                "SELECT s.rowid,s.id,s.started_at,{},{last_seen},{print},{live} FROM sessions s",
+                "SELECT s.rowid,s.id,s.started_at,{},{last_seen},{print},{live},{messages} FROM sessions s",
                 fields.join(",")
             ),
             usage: u,
@@ -214,7 +220,12 @@ impl<'a> Sessions<'a> {
             // them (its own columns, its usage rows, a live count) is asked.
             let unused = session_counts::none(&counts);
             let replied = (unused && live_total(row)?.is_none_or(|n| n == 0))
-                .then(|| self.replied(&raw))
+                .then(|| match self.mirror {
+                    Some(_) => {
+                        (row.get::<_, Option<i64>>(20).ok().flatten() == Some(0)).then_some(false)
+                    }
+                    None => self.replied(&raw),
+                })
                 .flatten();
             let counts = match replied {
                 Some(found) => format!("{counts}/{found}"),

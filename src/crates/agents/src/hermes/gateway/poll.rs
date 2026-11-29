@@ -74,6 +74,9 @@ pub(super) struct Look {
     pub(super) status: Status,
     /// What else the list said of the session (`listing.rs`).
     pub(super) listed: Listed,
+    /// How many messages the session's store holds, where the list says
+    /// it as a number (`turns.rs`, `Held`).
+    pub(super) messages: Option<u64>,
     pub(super) read: Read,
     /// A snapshot of it was taken in this poll.
     pub(super) snapshot: bool,
@@ -249,9 +252,11 @@ impl Poll {
                 Read::Skipped
             };
             let (snapshot, listed) = (false, Listed::of(row));
+            let messages = row["message_count"].as_u64();
             let look = Look {
                 status,
                 listed,
+                messages,
                 read,
                 snapshot,
             };

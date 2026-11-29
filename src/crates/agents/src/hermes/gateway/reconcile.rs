@@ -59,6 +59,7 @@ impl Gateway {
         self.keep_owed();
         self.keep_apart();
         // The turns of a far session, which no card below reads.
+        self.decide_held(&poll);
         self.keep_watched();
         self.watched(&poll);
         for key in self.cards.keys().cloned().collect::<Vec<_>>() {

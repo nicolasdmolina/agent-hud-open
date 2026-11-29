@@ -398,3 +398,36 @@ fn a_reply_lookup_that_fails_leaves_the_read_whole_and_hides_nothing() {
         .unwrap();
     assert_eq!(job["title"], "Hourly job, renamed", "the read went through");
 }
+
+/// Ticket 80: a far mirror says how many messages the far store held for
+/// each session. None is no reply: the job with no tokens and no message
+/// is left out. A count above none, or none said, hides nothing.
+#[test]
+fn a_far_session_whose_store_holds_no_message_is_left_out() {
+    let mut fixture = far_machine();
+    fixture
+        .db
+        .execute_batch(
+            "ALTER TABLE sessions ADD COLUMN message_count INTEGER;
+             UPDATE sessions SET message_count = 0 WHERE id = 'job';
+             UPDATE sessions SET message_count = 2 WHERE id = 'worked';",
+        )
+        .unwrap();
+    fixture.refresh();
+    assert_eq!(fixture.list(true), (vec![far("worked")], json!(1)));
+    assert_eq!(
+        fixture.list(false).0.len(),
+        2,
+        "the Sessions page lists both"
+    );
+    let set = |fixture: &mut Fixture, count: &str| {
+        let sql = format!("UPDATE sessions SET message_count = {count} WHERE id = 'job'");
+        fixture.db.execute_batch(&sql).unwrap();
+        fixture.refresh();
+        fixture.list(true).1
+    };
+    // Its prompt stored later: whether it holds a reply is not known.
+    assert_eq!(set(&mut fixture, "1"), json!(2));
+    assert_eq!(set(&mut fixture, "0"), json!(1));
+    assert_eq!(set(&mut fixture, "NULL"), json!(2));
+}

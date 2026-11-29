@@ -87,6 +87,7 @@ impl Gateway {
         let look = Look {
             status,
             listed: Default::default(),
+            messages: None,
             read: Read::Wanted {
                 step,
                 search: Search::default(),

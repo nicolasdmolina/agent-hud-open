@@ -265,7 +265,7 @@ fn a_page_that_takes_the_far_side_too_long_is_asked_for_again_smaller() {
 /// writer's queue by hand.
 fn late(id: &str) -> Session {
     let text = |text: &str| Cell::Text(text.into());
-    let mut cells = vec![Cell::Null; 15];
+    let mut cells = vec![Cell::Null; 16];
     (cells[0], cells[1], cells[8]) = (Cell::Real(1_760_000_000.0), text("Late"), Cell::Int(5_000));
     Session {
         rowid: 99,

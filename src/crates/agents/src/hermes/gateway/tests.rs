@@ -19,6 +19,7 @@ mod installs;
 mod listing;
 mod live;
 mod machines;
+mod no_model;
 mod order;
 mod quiet;
 mod reach;

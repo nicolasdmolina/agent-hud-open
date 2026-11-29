@@ -44,7 +44,7 @@ MOST_FIELD = 64 * 1024  # the bytes of one value that are loaded at all: `octet_
 TIE_WAIT = 3.0  # how long a reader waits for higher process ids to leave
 TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 SESSION = ("title", "cwd", "source", "model", "billing_provider", "billing_base_url",
-           "billing_mode") + TOKENS + ("ended_at", "last_activity_at", "profile_name")
+           "billing_mode") + TOKENS + ("ended_at", "last_activity_at", "profile_name", "message_count")
 USAGE = ("model", "billing_provider", "billing_base_url", "billing_mode", "task") + TOKENS + ("first_seen", "last_seen")
 MORE_MEMORY = 12 << 20  # what a read may add to the process, beside twice its output bound
 END = [0.0, float("inf")]  # when the watchdog ends this process, and the most memory it may reach
@@ -179,18 +179,18 @@ def sessions(cursor, ask, s, u, most):
     sql, args = "SELECT 0,s.rowid,s.id,%s,CASE WHEN %s THEN NULL ELSE %s END,%s+%s FROM sessions s WHERE s.id IN (%s)" % (
         mine[0], big, mark, mine[1], big, marks), list(ids)
     if "session_id" in u and "model" in u:
-        sql += (" UNION ALL SELECT 1,NULL,u.session_id,%s,NULL,NULL,NULL,NULL,NULL,%s FROM session_model_usage u"
+        sql += (" UNION ALL SELECT 1,NULL,u.session_id,%s,NULL,NULL,NULL,NULL,NULL,NULL,%s FROM session_model_usage u"
                 " WHERE u.session_id IN (%s)") % (bound([col(u, "u", key) for key in USAGE]) + (marks,))
         args += ids
     rows, usage, skipped, size = {}, {}, set(), 0
     for row in cursor.execute(sql, args):
         name = row[2]
-        if row[19]:
+        if row[20]:
             return None
         if not isinstance(name, str) or name in skipped:
             continue
         if row[0] == 0:
-            made = rows[name] = line(["s", row[1], name] + [cell(value) for value in row[3:18]] + [row[18]])
+            made = rows[name] = line(["s", row[1], name] + [cell(value) for value in row[3:19]] + [row[19]])
         elif len(usage.setdefault(name, [])) >= MOST_USAGE:
             skipped.add(name)
             size -= sum(len(one) for one in usage.pop(name))

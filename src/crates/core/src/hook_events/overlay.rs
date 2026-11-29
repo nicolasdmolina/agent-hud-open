@@ -230,6 +230,10 @@ impl HookEvidence {
             if !completion.data["message"].is_null() {
                 facts["message"] = completion.data["message"].clone();
             }
+            // Said by the client only on proof, of this one turn.
+            if completion.data["noModelOutput"] == true {
+                facts["noModelOutput"] = json!(true);
+            }
         }
         // When a hook of this session last reported: proof that its client
         // runs Agent HUD's hooks, which is what a queued message waits for.

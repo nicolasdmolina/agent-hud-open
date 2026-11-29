@@ -26,7 +26,7 @@ fn a_bad_exit_text_on_stderr_and_a_wrong_shape_are_each_rejected_and_logged_with
     let slot = slots.of(&world.machine());
     let asked = sessions(&["s1"]);
     let whole = format!(
-        "printf '%s\\n' '[\"started\",1]' '[\"s\",1,\"s1\",1.0,\"{SECRET}\",null,null,null,null,null,null,1,2,3,4,null,null,null,\"p\"]' '[\"end\",\"ok\",1,0,0,0]'"
+        "printf '%s\\n' '[\"started\",1]' '[\"s\",1,\"s1\",1.0,\"{SECRET}\",null,null,null,null,null,null,1,2,3,4,null,null,null,null,\"p\"]' '[\"end\",\"ok\",1,0,0,0]'"
     );
     // The stand-in's whole answer is one the caller takes: the cases
     // below differ from it by one thing each.
