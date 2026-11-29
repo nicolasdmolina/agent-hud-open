@@ -262,6 +262,12 @@ impl Poll {
             };
             self.sessions.insert(session, look);
         }
+        // A session of this profile the list no longer holds is read once
+        // more for its turns (`turns/watch.rs`, `left`).
+        if let Some(watch) = &mut self.turns {
+            let sessions = &self.sessions;
+            watch.left(profile, |at| sessions.contains_key(at));
+        }
     }
 
     /// The session's search so far, if `step` is the one it waits on.

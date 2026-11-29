@@ -143,14 +143,57 @@ fn first_sight_tells_nothing() {
     assert_eq!(told(&mut g, &mut h, 4_000), NONE);
 }
 
+/// Ticket 87: a session listed as working for several polls whose turn
+/// ends between two polls. Its end is told once, by the poll after it.
 #[test]
-fn a_session_gone_before_its_end_was_read_tells_nothing() {
+fn a_turn_seen_working_for_three_polls_ends_once() {
+    let (mut g, mut h) = start();
+    starts(&mut h, S, 1);
+    assert_eq!(told(&mut g, &mut h, 1_000), NONE);
+    for now in [2_000, 3_000, 4_000] {
+        assert_eq!(told(&mut g, &mut h, now), NONE);
+        assert_eq!(g.statuses()[0].1, Status::Working);
+    }
+    ends(&mut h, S, 1);
+    assert_eq!(told(&mut g, &mut h, 5_000), [ended(1)]);
+    assert_eq!(told(&mut g, &mut h, 6_000), NONE);
+}
+
+/// Ticket 87: the same, where the session leaves the live list in the
+/// poll after its end, as a scheduled job's session can. Hermes still
+/// reads its stream, so the poll whose list left it out reads on from
+/// its place once, and tells the end once.
+#[test]
+fn a_session_that_leaves_the_list_as_its_turn_ends_tells_its_end_once() {
+    let (mut g, mut h) = start();
+    starts(&mut h, S, 1);
+    for now in [1_000, 2_000, 3_000, 4_000] {
+        assert_eq!(told(&mut g, &mut h, now), NONE);
+        assert_eq!(g.statuses()[0].1, Status::Working);
+    }
+    ends(&mut h, S, 1);
+    h.stream(&verify(), S).unlisted = true;
+    assert_eq!(told(&mut g, &mut h, 5_000), [ended(1)]);
+    assert!(g.statuses().is_empty());
+    assert_eq!(watched(&h), [Some(1)], "read on from its place, once");
+    // Its place went with it: nothing more is read or told.
+    assert_eq!(told(&mut g, &mut h, 6_000), NONE);
+    assert_eq!(watched(&h), []);
+    // Listed again, with the end still in its stream: seen anew.
+    h.stream(&verify(), S).unlisted = false;
+    assert_eq!(told(&mut g, &mut h, 7_000), NONE);
+    assert_eq!(told(&mut g, &mut h, 8_000), NONE);
+}
+
+#[test]
+fn a_session_hermes_no_longer_holds_tells_nothing() {
     let (mut g, mut h) = start();
     starts(&mut h, S, 1);
     assert_eq!(told(&mut g, &mut h, 1_000), NONE);
     assert_eq!(g.statuses()[0].1, Status::Working);
 
-    // Its turn ends and it leaves the live list before the next poll.
+    // Its turn ends and Hermes lets go of it before the next poll: the
+    // read on from its place fails, and nothing is told.
     ends(&mut h, S, 1);
     let gone = h.streams.remove(&(verify(), S.to_owned())).unwrap();
     assert_eq!(told(&mut g, &mut h, 2_000), NONE);

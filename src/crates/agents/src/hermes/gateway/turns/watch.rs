@@ -4,7 +4,7 @@
 //! reads it makes anyway for the cards say of the turns.
 use super::super::fold::Reading;
 use super::super::frame::{event, Cursor};
-use super::super::identity::SessionRef;
+use super::super::identity::{Profile, SessionRef};
 use super::super::poll::Step;
 use super::super::read::{Next, Search};
 use serde_json::Value;
@@ -123,6 +123,32 @@ impl Watch {
         let step = Step::Watch { session, cursor };
         let stream = self.streams.entry(at.clone()).or_default();
         stream.wanted = Some((step, Search::default()));
+    }
+
+    /// The sessions of `profile` whose stream was seen and that its list
+    /// now leaves out (`listed` says no) are read on from their place
+    /// once more (ticket 87). A scheduled job's session can leave the
+    /// live list as its turn ends, before any poll read the end: the end
+    /// read here is still one after a place this connection saw, so it is
+    /// told as any end. A read with a place is never held back by a rest
+    /// (`Rests` in the connection). A session Hermes let go of comes back
+    /// under a new stream, or is not found, which tells nothing. Its place goes once the poll is
+    /// taken (`keep_watched`): a session listed again is seen anew.
+    pub(in super::super) fn left(
+        &mut self,
+        profile: &Profile,
+        listed: impl Fn(&SessionRef) -> bool,
+    ) {
+        let gone = self
+            .before
+            .iter()
+            .filter(|(at, _)| at.profile == *profile && !listed(at));
+        for (at, place) in gone {
+            let (session, cursor) = (at.clone(), Some(place.clone()));
+            let step = Step::Watch { session, cursor };
+            let stream = self.streams.entry(at.clone()).or_default();
+            stream.wanted = Some((step, Search::default()));
+        }
     }
 
     pub(in super::super) fn steps(&self) -> impl Iterator<Item = Step> + '_ {

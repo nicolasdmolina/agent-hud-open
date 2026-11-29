@@ -395,6 +395,23 @@ impl Fake {
         stream.publish(&event);
     }
 
+    /// The turn `turn` of a session of the profile at `profile` ends,
+    /// and in the same step the live list leaves the session out, as it
+    /// can a scheduled job's: no list after the end holds it. Hermes
+    /// still reads its stream (ticket 87).
+    pub fn ends_and_leaves(&self, profile: &str, session: &str, turn: u64) {
+        let profile = &self.named(profile);
+        let mut world = self.world();
+        let stream = world.stream_in(profile, session);
+        let payload =
+            json!({"status": "complete", "outcome": "completed", "text": "Synthetic reply"});
+        let event = json!({"type": "message.complete", "session_id": session,
+            "replay_epoch": "epoch-1", "seq": stream.latest + 1, "execution_generation": turn,
+            "payload": payload});
+        stream.publish(&event);
+        world.unlisted.push(session.to_owned());
+    }
+
     /// A session of the profile at `profile` is in a turn, or not.
     pub fn runs(&self, profile: &str, session: &str, running: bool) {
         let profile = &self.named(profile);
