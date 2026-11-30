@@ -11,7 +11,7 @@ fn write(path: &Path, value: Value) {
     fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
 }
 /// A fresh UUID-shaped session ID.
-fn session_id() -> String {
+pub(super) fn session_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -28,13 +28,13 @@ fn session_id() -> String {
         t & 0xffff_ffff_ffff
     )
 }
-fn core(home: &Path) -> AgentHudCore {
+pub(super) fn core(home: &Path) -> AgentHudCore {
     let mut core = AgentHudCore::new(vec![], home.join("app"));
     core.provider_roots = vec![(home.join(".claude/projects"), "claude")];
     core
 }
 /// A Claude log whose lines name these clients, a second apart, the last now.
-fn transcript(home: &Path, id: &str, entrypoints: &[&str]) {
+pub(super) fn transcript(home: &Path, id: &str, entrypoints: &[&str]) {
     let now = Utc::now();
     let lines = entrypoints
         .iter()
@@ -63,7 +63,7 @@ fn desktop_tab(home: &Path, id: &str) -> String {
     );
     local
 }
-fn origin(id: &str, host: &str, target: Value, ago_ms: i64) -> HookEvent {
+pub(super) fn origin(id: &str, host: &str, target: Value, ago_ms: i64) -> HookEvent {
     HookEvent {
         source: "claude".into(),
         session_id: id.into(),
@@ -72,7 +72,7 @@ fn origin(id: &str, host: &str, target: Value, ago_ms: i64) -> HookEvent {
         data: json!({"hostVerified":true,"host":host,"navigationTarget":target}),
     }
 }
-fn target(core: &mut AgentHudCore, id: &str) -> Value {
+pub(super) fn target(core: &mut AgentHudCore, id: &str) -> Value {
     core.read_projection_sources();
     let snapshot = core.request("snapshot", json!({})).unwrap();
     snapshot["sessions"]
@@ -167,7 +167,7 @@ fn a_background_job_returns_by_moving_into_the_desktop_app() {
 }
 
 /// A Codex rollout this client wrote, with one token count, now.
-fn codex_rollout(home: &Path, id: &str, source: &str, originator: &str) {
+pub(super) fn codex_rollout(home: &Path, id: &str, source: &str, originator: &str) {
     let at = Utc::now().to_rfc3339();
     let lines = [
         json!({"timestamp":at,"type":"session_meta","payload":{"id":id,"timestamp":at,"cwd":"/w/repo","source":source,"originator":originator}}),

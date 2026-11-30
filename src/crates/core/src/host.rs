@@ -45,6 +45,16 @@ impl AgentHudCore {
         self.claude_desktop.processes.set_pids(pids);
     }
 
+    /// Whether this host can open T3 Code: a session it ran returns there.
+    pub fn set_t3code_opens(&mut self, opens: bool) {
+        if self.t3code_opens != opens {
+            self.t3code_opens = opens;
+            self.sessions_checked = None;
+            self.sessions_fingerprint = None;
+            self.render.last = None;
+        }
+    }
+
     /// Enable Project projection only when this host can return to its threads.
     pub fn set_claude_projects_supported(&mut self, supported: bool) {
         if self.claude_projects_supported != supported {

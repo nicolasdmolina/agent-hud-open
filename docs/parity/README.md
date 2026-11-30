@@ -33,6 +33,7 @@ Deliberate differences:
 - Agent HUD Fork, ticket 27: a native request's card can say that its client cannot be reached (`unreachable`, a key Open's request views do not have). Such a request stays, takes no decision but being left alone, and a request whose taken decision could not be sent is put back as it was, with the hold it had. A view without the key is answered exactly as before. See c03 #100 and FORK.md, "Cards out of reach".
 - Agent HUD Fork, ticket 78: upstream 0.6.7's inspector (clipboard bubble, browser extension link, ⌥Z, Settings → Experimental) is off, by one switch that each of its entry points asks first: nothing watches the clipboard, the browser's native host ends at once, no browser's folder is touched, nothing is pruned or saved outside the fork's own folder, and every inspector request is refused, as in Open (c09 #87). See FORK.md, "Inspector off".
 - Agent HUD Fork, ticket 38: a far session's row, its card and its page show the machine it runs on, a card whose client cannot be reached says so and takes no answer, and Settings lists the machines an agent's channel follows (c06 #114, c07 #114 and #115, c09 #84, c10 #100). Demo scripts take steps of the fork's own to show these from fixture data (c09 #85). See FORK.md, "Machine label and machines list UI".
+- Agent HUD Fork, ticket 94: a Claude Code or Codex session T3 Code ran returns to its thread in T3 Code, called "Open in T3 Code", where the host can open T3 Code; a T3 Code Codex thread no longer opens in the Codex app (c01 #99). See FORK.md, "T3 Code sessions open in T3 Code".
 - Decided 2026-10-20:
   - during the preview, client hooks default off and install only with a delegated fixed executable, so a preview build never rewrites existing client hooks;
   - the Settings window opens at launch with a Dock icon (since 2026-10-21 the HUD shows from the first run, as in Open; hiding it stays an extra choice);
@@ -46,7 +47,7 @@ Open is the floor, not the ceiling. Next must not do worse than Open; where it c
 
 | Chunk | Open scope | Rows | same | deliberate | better | fixed | missing | differs | unclear |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [c01](c01-claude-codex.md) | Claude, Codex, provider kit | 132 | 45 | 6 | 10 | 50 | 1 | 15 | 5 |
+| [c01](c01-claude-codex.md) | Claude, Codex, provider kit | 133 | 45 | 7 | 10 | 50 | 1 | 15 | 5 |
 | [c02](c02-deepseek-catalog.md) | DeepSeek, provider catalog, window names | 43 | 10 | 0 | 1 | 5 | 3 | 21 | 3 |
 | [c02a](c02a-grok-devin.md) | Grok CLI, Grok Bot, Devin | 55 | 18 | 4 | 0 | 2 | 11 | 19 | 1 |
 | [c02b](c02b-antigravity-cursor.md) | Antigravity, Cursor | 51 | 21 | 1 | 2 | 5 | 6 | 16 | 0 |
@@ -60,7 +61,7 @@ Open is the floor, not the ceiling. Next must not do worse than Open; where it c
 | [c08](c08-bots.md) | Bots and Clawd | 58 | 35 | 1 | 2 | 1 | 1 | 15 | 3 |
 | [c09](c09-app-settings.md) | App lifecycle, Settings, menu bar | 97 | 25 | 9 | 10 | 7 | 8 | 33 | 5 |
 | [c10](c10-statistics-debug.md) | Statistics, sessions window, debug, recording | 102 | 14 | 2 | 9 | 13 | 8 | 54 | 2 |
-| **Total** | | **1,233** | **407** | **60** | **56** | **177** | **86** | **401** | **46** |
+| **Total** | | **1,234** | **407** | **61** | **56** | **177** | **86** | **401** | **46** |
 
 `pnpm run parity:ledger` recounts this table from the rows; `pnpm run check` fails when it is stale.
 

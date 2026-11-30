@@ -71,6 +71,8 @@ pub mod opencode;
 pub mod pi;
 pub mod qoder;
 pub mod qwen;
+// Not a client: an app that runs Claude Code's and Codex's sessions.
+pub mod t3code;
 pub mod trae;
 pub mod zcode;
 

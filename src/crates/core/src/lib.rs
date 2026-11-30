@@ -154,6 +154,8 @@ pub struct AgentHudCore {
     render: snapshot::Rendered,
     claude_desktop: crate::clients::claude_desktop::ClaudeDesktop,
     claude_projects_supported: bool,
+    /// Whether this host can open T3 Code, where its sessions return.
+    t3code_opens: bool,
     /// The host's way into a session (`replies`); None in the public build.
     session_replies: Option<std::sync::Arc<dyn replies::SessionReplies>>,
     /// The store that keeps conversations (`conversation_feed`); None in the
@@ -279,6 +281,7 @@ impl AgentHudCore {
             render: Default::default(),
             claude_desktop: Default::default(),
             claude_projects_supported: false,
+            t3code_opens: false,
             session_replies: None,
             conversation_sink: None,
             conversation_positions: None,

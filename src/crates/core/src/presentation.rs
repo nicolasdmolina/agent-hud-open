@@ -6,6 +6,7 @@ pub(super) struct Presentation<'a> {
     hooks: &'a hook_events::HookEvidence,
     claude_desktop: &'a agent_hud_agents::claude::transcript::ClaudeDesktopIndex,
     claude_projects_supported: bool,
+    t3code_opens: bool,
     claude_jobs: &'a claude_jobs::ClaudeJobs,
     claude_processes: &'a agent_hud_agents::claude::processes::ClaudeProcesses,
     discovery: &'a [ProviderDiscovery],
@@ -21,6 +22,7 @@ impl AgentHudCore {
             hooks: &self.hook_events,
             claude_desktop: &self.claude_desktop.index,
             claude_projects_supported: self.claude_projects_supported,
+            t3code_opens: self.t3code_opens,
             claude_jobs: &self.claude_desktop.jobs,
             claude_processes: &self.claude_desktop.processes,
             discovery: &self.discovery,
@@ -129,6 +131,9 @@ impl Presentation<'_> {
         ) {
             self.hooks.overlay(session, self.now, own_line, client);
         }
+        // T3 Code's thread, over what the log and hooks said; the steps
+        // below only fill a way back that is still missing.
+        crate::clients::t3code::overlay(self.t3code_opens, session, client);
         // Another app-server client's thread (a wrapper's own originator)
         // opens in the Codex app, which lists it too. Its app-server runs
         // outside Codex Desktop, so a hook origin has cleared the way back.
@@ -304,5 +309,7 @@ pub(super) fn sort_sessions(sessions: &mut [Value]) {
 mod app_link;
 mod live;
 pub(crate) mod requests;
+#[cfg(test)]
+mod t3code_tests;
 #[cfg(test)]
 mod tests;
