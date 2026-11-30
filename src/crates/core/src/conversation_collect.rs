@@ -5,10 +5,12 @@
 //! needs no second read and no look-back.
 use crate::conversation_feed::{Fact, Item, Kind, Role};
 use agent_hud_agents::transcript::{
+    actions,
     items::{self, LineItem, LineKind, LineRole},
     Log,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
 
 /// The log's turn just before a line is parsed.
 #[derive(Clone, PartialEq, Eq)]
@@ -33,6 +35,44 @@ pub(crate) fn before(log: &Log) -> Before {
 pub(crate) struct Gathered {
     pub facts: Vec<Fact>,
     pub awaiting: Option<String>,
+    /// The calls whose actions were kept and whose results are still to
+    /// come, by call id: whether what the call returns is kept whole (a
+    /// command's output). Kept between reads of the log, like `awaiting`;
+    /// oldest first, and the oldest is let go once there are too many.
+    pub open: VecDeque<(String, bool)>,
+}
+
+/// The most calls waiting for a result that one log is remembered to have.
+const OPEN_CALLS: usize = 256;
+
+impl crate::AgentHudCore {
+    /// What a read of the log at `path` starts gathering with: what the
+    /// reads before it left for it.
+    pub(crate) fn conversation_gathering(&mut self, path: &std::path::Path) -> Gathered {
+        Gathered {
+            facts: Vec::new(),
+            awaiting: self.conversation_awaiting.get(path).cloned(),
+            open: self.conversation_calls.remove(path).unwrap_or_default(),
+        }
+    }
+
+    /// The facts a read of the log at `path` gathered; what it leaves for
+    /// the next read of that log is kept.
+    pub(crate) fn conversation_gathered(
+        &mut self,
+        path: &std::path::Path,
+        gathered: Gathered,
+    ) -> Vec<Fact> {
+        match gathered.awaiting {
+            Some(turn) => self.conversation_awaiting.insert(path.to_path_buf(), turn),
+            None => self.conversation_awaiting.remove(path),
+        };
+        if !gathered.open.is_empty() {
+            self.conversation_calls
+                .insert(path.to_path_buf(), gathered.open);
+        }
+        gathered.facts
+    }
 }
 
 impl Gathered {
@@ -51,6 +91,7 @@ impl Gathered {
     /// The entries of one line of `turn`; `starts` when the line started it.
     pub(crate) fn entries(
         &mut self,
+        source: &str,
         lines: &[LineItem],
         turn: &Option<String>,
         offset: u64,
@@ -63,10 +104,68 @@ impl Gathered {
                 self.name_prompt(turn.clone().unwrap_or_default(), line);
                 continue;
             }
-            if let Some(item) = item(line, turn, offset, index, at_ms, starts) {
+            if let Some(mut item) = item(line, turn, offset, index, at_ms, starts) {
+                self.act(source, line, &mut item);
                 self.facts.push(Fact::Item(item));
+            } else if let Some(result) = self.result(line, turn, offset, index, at_ms) {
+                self.facts.push(Fact::Item(result));
             }
         }
+    }
+
+    /// Gives a tool call's item its actions (a plan step, an edit, a
+    /// command), and remembers the call until its result comes.
+    fn act(&mut self, source: &str, line: &LineItem, item: &mut Item) {
+        let Some(tool) = line.tool.as_ref().filter(|_| item.kind == Kind::Tool) else {
+            return;
+        };
+        let found = actions::actions(&tool.name, &tool.arguments);
+        if found.is_empty() {
+            return;
+        }
+        let call = tool.id.clone().unwrap_or_else(|| line.id.clone());
+        // A client that logs no results leaves nothing to wait for.
+        if items::logs_results(source) {
+            if self.open.len() >= OPEN_CALLS {
+                self.open.pop_front();
+            }
+            self.open
+                .push_back((call.clone(), actions::keeps_output(&found)));
+        }
+        item.detail = Some(json!({"call":call,"actions":found}).to_string());
+    }
+
+    /// The item of what a remembered call returned: a tool item of no name.
+    fn result(
+        &mut self,
+        line: &LineItem,
+        turn: &Option<String>,
+        offset: u64,
+        index: usize,
+        at_ms: Option<i64>,
+    ) -> Option<Item> {
+        if line.tool.is_some() || line.kind != LineKind::Tool {
+            return None;
+        }
+        let call = line.tool_call_id.as_ref()?;
+        let place = self.open.iter().position(|(open, _)| open == call)?;
+        let (_, keeps) = self.open.remove(place)?;
+        let mut result = actions::result(line.text.as_deref(), line.failed, keeps);
+        result["call"] = json!(call);
+        Some(Item {
+            turn: turn.clone(),
+            id: format!("{}:result", line.id),
+            order: order(offset, index),
+            role: Role::Assistant,
+            kind: Kind::Tool,
+            text: String::new(),
+            detail: Some(json!({"result":result}).to_string()),
+            at_ms: line
+                .timestamp
+                .as_deref()
+                .and_then(crate::metering::date_ms)
+                .or(at_ms),
+        })
     }
 
     /// The words of a turn that started without them: its start in this read
@@ -119,7 +218,7 @@ pub(crate) fn line(
             now.and_then(|turn| turn.started).or(at_ms),
         );
     }
-    gathered.entries(&lines, &turn, offset, at_ms, starts);
+    gathered.entries(&log.source, &lines, &turn, offset, at_ms, starts);
     let ended = now.is_some_and(|now| !now.running && now.id == before.turn && before.running);
     if let (true, Some(turn)) = (ended, turn) {
         gathered.facts.push(Fact::TurnEnded {
@@ -170,12 +269,11 @@ pub(crate) fn item(
     Some(Item {
         turn: turn.clone(),
         id: line.id.clone(),
-        order: offset
-            .saturating_mul(64)
-            .saturating_add(index.min(63) as u64),
+        order: order(offset, index),
         role,
         kind,
         text,
+        detail: None,
         at_ms: line
             .timestamp
             .as_deref()
@@ -184,8 +282,87 @@ pub(crate) fn item(
     })
 }
 
-fn timestamp(value: &Value) -> Option<i64> {
-    let at = value.get("timestamp").or_else(|| value.get("time"))?;
+/// Where an entry is in its log (`Item::order`).
+fn order(offset: u64, index: usize) -> u64 {
+    offset
+        .saturating_mul(64)
+        .saturating_add(index.min(63) as u64)
+}
+
+/// When a log line was written: `timestamp` (Claude Code, Codex), `time`, or
+/// `created_at` (Antigravity), as milliseconds or a date.
+pub(crate) fn timestamp(value: &Value) -> Option<i64> {
+    let at = value
+        .get("timestamp")
+        .or_else(|| value.get("time"))
+        .or_else(|| value.get("created_at"))?;
     at.as_i64()
         .or_else(|| at.as_str().and_then(crate::metering::date_ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_hud_agents::transcript::items::ToolCall;
+
+    fn row(id: &str, kind: LineKind, call: Option<&str>) -> LineItem {
+        LineItem {
+            id: id.to_owned(),
+            parent: None,
+            role: match kind {
+                LineKind::Tool if call.is_none() => LineRole::Assistant,
+                _ => LineRole::User,
+            },
+            kind,
+            text: Some("ok".to_owned()),
+            tool: call.is_none().then(|| ToolCall {
+                id: Some(id.to_owned()),
+                name: "Bash".to_owned(),
+                arguments: json!({"command":"ls"}),
+            }),
+            tool_call_id: call.map(str::to_owned),
+            failed: false,
+            timestamp: None,
+            is_prompt: false,
+            origin: None,
+        }
+    }
+
+    fn results(gathered: &Gathered) -> usize {
+        gathered
+            .facts
+            .iter()
+            .filter(|fact| matches!(fact, Fact::Item(item) if item.id.ends_with(":result")))
+            .count()
+    }
+
+    #[test]
+    fn the_oldest_call_is_let_go_and_a_later_one_still_gets_its_result() {
+        let mut gathered = Gathered::default();
+        let turn = Some("t".to_owned());
+        for index in 0..=OPEN_CALLS {
+            let call = row(&format!("c{index}"), LineKind::Tool, None);
+            gathered.entries("claude", &[call], &turn, index as u64 * 64, None, false);
+        }
+        assert_eq!(gathered.open.len(), OPEN_CALLS);
+        let last = row("r", LineKind::Tool, Some(&format!("c{OPEN_CALLS}")));
+        let first = row("r0", LineKind::Tool, Some("c0"));
+        gathered.entries("claude", &[last, first], &turn, 1 << 30, None, false);
+        assert_eq!(results(&gathered), 1);
+    }
+
+    #[test]
+    fn a_client_that_logs_no_results_leaves_no_call_waiting() {
+        let mut gathered = Gathered::default();
+        let call = row("c", LineKind::Tool, None);
+        gathered.entries(
+            "antigravity",
+            &[call],
+            &Some("t".to_owned()),
+            0,
+            None,
+            false,
+        );
+        assert!(gathered.open.is_empty());
+    }
 }

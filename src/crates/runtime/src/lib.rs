@@ -10,6 +10,7 @@ use std::{
 
 mod demo;
 mod log_reminders;
+mod open;
 mod request;
 mod startup;
 #[cfg(test)]
@@ -28,13 +29,17 @@ pub use agent_hud_platform::hooks;
 pub use agent_hud_platform::hud_tools;
 pub use agent_hud_platform::instance;
 pub use agent_hud_platform::local_tools;
+pub use agent_hud_platform::open_link_in;
 #[cfg(target_os = "macos")]
 pub use agent_hud_platform::registered_applications;
 pub use agent_hud_platform::stop_signals;
 #[cfg(target_os = "windows")]
 pub use agent_hud_platform::windows_session;
 pub use agent_hud_platform::CollectionGate;
-pub use startup::{claim_collector, home_directory, legacy_preferences, local_tools_directory};
+pub use open::{open_cached_session, CachedOpen};
+pub use startup::{
+    claim_collector, home_directory, legacy_preferences, local_tools_directory, move_data,
+};
 
 pub struct Runtime {
     core: AgentHudCore,

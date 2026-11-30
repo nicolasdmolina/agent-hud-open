@@ -68,6 +68,7 @@ impl Requests {
                         epoch: item.marks,
                         marks: item.marks,
                         handed: false,
+                        timeless: item.deadline_ms == super::NEVER,
                     };
                     state.taken.insert(id.into(), taken);
                 }

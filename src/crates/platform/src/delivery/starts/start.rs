@@ -11,7 +11,7 @@ impl SessionStarts {
     }
     /// Starts in one of `offers` instead of the phone's.
     pub fn start_with(&self, request: StartRequest, offers: &[StartOffer]) -> Result<StartReceipt> {
-        if request.provider.uses_hook_channel() {
+        if !STARTED.contains(&request.provider) {
             return Err(Failure::Unsupported(format!(
                 "Agent HUD does not start {} sessions",
                 request.provider.as_str()
@@ -38,6 +38,34 @@ impl SessionStarts {
             return serde_json::from_value(value["receipt"].clone())
                 .map_err(|e| Failure::Protocol(e.to_string()));
         }
+        let mut request = request;
+        if request.provider == Provider::Codex
+            && (request.model.is_some() || request.reasoning_effort.is_some())
+            && !self.model_at_start(Provider::Codex)
+        {
+            return Err(Failure::Unsupported(
+                "Codex Desktop runs a new thread's first message in its own model and reasoning effort".into(),
+            ));
+        }
+        if let Some(effort) = request.reasoning_effort.as_deref() {
+            if !self.effort_at_start(request.provider) {
+                return Err(Failure::Unsupported(format!(
+                    "A new {} session cannot choose an independent reasoning effort",
+                    request.provider.as_str()
+                )));
+            }
+            if effort.trim().is_empty() {
+                return Err(Failure::InvalidInput(
+                    "reasoningEffort must be a non-empty string".into(),
+                ));
+            }
+            let selected = self
+                .models(request.provider)?
+                .select(request.model.as_deref(), Some(effort))
+                .map_err(Failure::InvalidInput)?;
+            request.model = selected.model;
+            request.reasoning_effort = selected.reasoning_effort;
+        }
         let offer = offers
             .iter()
             .find(|offer| offer.provider == request.provider)
@@ -60,7 +88,7 @@ impl SessionStarts {
         } else {
             if !offer.folders.contains(&request.folder) {
                 return Err(Failure::Rejected(
-                    "Only a project offered from existing local sessions may be selected".into(),
+                    "Only an offered project folder may be selected".into(),
                 ));
             }
             self.project_folder(&request.folder)
@@ -76,6 +104,11 @@ impl SessionStarts {
                 "The client's workspace trust no longer accepts this folder".into(),
             ));
         }
+        let codex_project = if request.provider == Provider::Codex {
+            self.codex_start_project(&folder, &request)?
+        } else {
+            None
+        };
         let mut receipt = StartReceipt {
             provider: request.provider,
             request_id: request.request_id.clone(),
@@ -115,17 +148,17 @@ impl SessionStarts {
         }
         let result = match request.provider {
             Provider::Claude => self.start_claude(&folder, &request),
-            Provider::Codex => self.start_codex(&folder, &request),
+            Provider::Codex => self.start_codex(&folder, &request, codex_project.as_deref()),
             Provider::Antigravity => self.start_antigravity(&folder, &request),
             Provider::DeepSeek => self.start_deepseek(&folder, &request),
+            Provider::Pi => self.start_pi(&folder, &request),
+            Provider::OpenCode => self.start_opencode(&folder, &request),
             Provider::Cursor
             | Provider::Trae
             | Provider::WorkBuddy
             | Provider::ZCode
             | Provider::Qoder
-            | Provider::Kimi
-            | Provider::Pi
-            | Provider::OpenCode => Err(Failure::Unsupported(format!(
+            | Provider::Kimi => Err(Failure::Unsupported(format!(
                 "Agent HUD does not start {} sessions",
                 request.provider.as_str()
             ))),

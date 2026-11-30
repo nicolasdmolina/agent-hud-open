@@ -3,7 +3,9 @@
 use agent_hud_core::{ProviderDiscovery, SourceRoot};
 mod discovery;
 pub use discovery::{discover_at, discover_clients_at};
+mod data_places;
 mod file_changes;
+pub mod home_folder;
 pub mod instance;
 pub use file_changes::FileChanges;
 mod accounts;
@@ -41,6 +43,41 @@ pub fn app_ancestors(pid: u32) -> Vec<u32> {
 /// was started from, whose temporary mount changes with every launch (Open #11).
 pub fn launched_executable() -> std::io::Result<std::path::PathBuf> {
     os::launched_executable()
+}
+/// A web page in one of `browsers` (bundle identifiers, the preferred first),
+/// for a page that only works there, such as a Chrome Web Store listing: the
+/// system's browser when it is one of them, else the first one installed,
+/// else the system's browser all the same. Only `https` addresses, as
+/// `NativePlatform::open_link`. A host that cannot name a browser opens the
+/// system's.
+pub fn open_link_in(url: &str, browsers: &[&str]) -> Result<bool, String> {
+    web_link(url)?;
+    let listed = |id: &str| {
+        browsers
+            .iter()
+            .any(|browser| browser.eq_ignore_ascii_case(id))
+    };
+    if !os::default_browser().is_some_and(|id| listed(&id)) {
+        if let Some(browser) = browsers
+            .iter()
+            .find(|browser| os::registered_bundle(browser))
+        {
+            if os::open_url_in_app(browser, url) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(os::open_session_url(url).is_ok())
+}
+
+/// Only an `https` address opens in a browser, so a window's link can never
+/// start a program or open a file.
+fn web_link(url: &str) -> Result<(), String> {
+    let web = url.strip_prefix("https://").is_some_and(|rest| {
+        !rest.is_empty() && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    });
+    web.then_some(())
+        .ok_or_else(|| "Only https links open in the browser".into())
 }
 /// A client's own command line (`claude`, `codex`), where the account readers
 /// find it: an app's bundled copy as well as one on PATH.
@@ -89,43 +126,6 @@ impl NativePlatform {
     }
     pub fn legacy_quota_database(&self) -> Option<PathBuf> {
         os::legacy_quota_database(&self.home)
-    }
-    /// The data folder: the one `AGENTHUD_DATA_DIR` names, else the app's
-    /// own (`data_folder`).
-    pub fn data_dir(&self) -> PathBuf {
-        if let Some(path) = directory(DATA_DIR_VARIABLE) {
-            return path;
-        }
-        data_folder::resolve(&os::data_parent(&self.home), os::DATA_FOLDER)
-    }
-    /// An earlier build's data folder that has not been moved yet. None when
-    /// `AGENTHUD_DATA_DIR` names the folder: then nothing is moved.
-    pub fn earlier_data_dir(&self) -> Option<PathBuf> {
-        if directory(DATA_DIR_VARIABLE).is_some() {
-            return None;
-        }
-        data_folder::earlier(&os::data_parent(&self.home))
-    }
-    /// Moves an earlier build's data folder to the app's own. Only a copy
-    /// holding `shared_instance_lock` may call it, before it claims its data.
-    pub fn adopt_earlier_data(&self) -> Result<(), String> {
-        if directory(DATA_DIR_VARIABLE).is_some() {
-            return Ok(());
-        }
-        data_folder::adopt(&os::data_parent(&self.home), os::DATA_FOLDER)
-            .map_err(|error| error.to_string())
-    }
-    /// The lock every Agent HUD that owns client hooks claims, whatever its
-    /// data directory. The fork's is in its own caches folder, not the
-    /// official app's `~/Library/Caches/app.agenthud` (FORK.md).
-    pub fn shared_instance_lock(&self) -> PathBuf {
-        os::caches_dir(&self.home)
-            .join(os::DATA_FOLDER)
-            .join("instance.lock")
-    }
-    /// The lock that keeps two copies from collecting into one data directory.
-    pub fn instance_lock(&self) -> PathBuf {
-        self.data_dir().join(data_folder::LOCK)
     }
     /// Implementation and verification are separate: portable readers remain
     /// usable on Windows/Linux, whose runtime validation is still pending.
@@ -195,12 +195,7 @@ impl NativePlatform {
     /// A web page in the system's browser: only `https` addresses, so a
     /// window's link can never start a program or open a file.
     pub fn open_link(&self, url: &str) -> Result<bool, String> {
-        let web = url.strip_prefix("https://").is_some_and(|rest| {
-            !rest.is_empty() && !url.chars().any(|c| c.is_whitespace() || c.is_control())
-        });
-        if !web {
-            return Err("Only https links open in the browser".into());
-        }
+        web_link(url)?;
         Ok(os::open_session_url(url).is_ok())
     }
     /// Brings a client's own app forward, starting it when it is closed, for

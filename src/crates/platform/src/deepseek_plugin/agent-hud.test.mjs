@@ -6,18 +6,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-// The plugin as Harness loads it: agent-hud.mjs with agent-hud-inbox.mjs
-// after it, as `SCRIPT` in mod.rs joins them.
-const here = path.dirname(new URL(import.meta.url).pathname);
+// The plugin as Harness loads it: agent-hud.mjs with agent-hud-inbox.mjs and
+// agent-hud-steer.mjs after it, as `SCRIPT` in mod.rs joins them.
 const joined = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-plugin-module-"));
 fs.writeFileSync(
   path.join(joined, "agent-hud.mjs"),
-  ["agent-hud.mjs", "agent-hud-inbox.mjs"]
-    .map((name) => fs.readFileSync(path.join(here, name), "utf8"))
+  ["agent-hud.mjs", "agent-hud-inbox.mjs", "agent-hud-starts.mjs", "agent-hud-steer.mjs"]
+    .map((name) => fs.readFileSync(new URL(name, import.meta.url), "utf8"))
     .join(""),
 );
-const { start, apply } = await import(path.join(joined, "agent-hud.mjs"));
+const { start, apply } = await import(pathToFileURL(path.join(joined, "agent-hud.mjs")).href);
 test.after(() => fs.rmSync(joined, { recursive: true, force: true }));
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -118,7 +118,7 @@ test("open sessions check in, subagents do not, and ended sessions say so", (t) 
   assert.deepEqual(files("sessions"), [`${session}.json`]);
   const checkIn = json("sessions", `${session}.json`);
   assert.equal(checkIn.host, 4242);
-  assert.equal(checkIn.channelVersion, 2);
+  assert.equal(checkIn.channelVersion, 4);
   assert.equal(typeof checkIn.at, "number");
   h.agents.delete(session);
   plugin.tick();
@@ -165,7 +165,96 @@ test("words left for a session are queued through the session controller", async
   assert.equal(sent.length, 2, "a taken prompt is never submitted again");
 });
 
-test("a named model switches the session first and keeps Harness's default; the host lists the models", async (t) => {
+/** Leaves a steer for `session`, as the app does (`leave_steer`). */
+function leaveSteer(channel, id, text) {
+  const dir = path.join(channel, "prompts", session);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, `${id}.json`),
+    JSON.stringify({ id, text, at: 1, expiresAt: Date.now() + 8_000, asUser: false, mode: "steer" }),
+  );
+}
+
+test("a steer goes into the turn in progress and names it", async (t) => {
+  const { h, plugin, channel, json } = setup(t);
+  const agent = { id: session, status: "running", phase: { kind: "running", turn: 7 } };
+  h.agents.set(session, agent);
+  const sent = [];
+  h.ctx.controller = {
+    prompt: async (input) => {
+      sent.push(input);
+      return { accepted: true };
+    },
+  };
+  const id = "aaaaaaaa-bbbb-4ccc-8ddd-000000000001";
+  leaveSteer(channel, id, "Stop: the API is v2 now.");
+  plugin.tick();
+  const done = await until(() => json("prompts", session, `${id}.json`).startedAt && json("prompts", session, `${id}.json`));
+  assert.equal(done.steeredInto, "7");
+  assert.deepEqual(
+    sent.map(({ requestId, sessionId, mode, content }) => [requestId, sessionId, mode, content[0].text]),
+    [[id, session, "steer", "Stop: the API is v2 now."]],
+  );
+});
+
+test("a steer with no turn in progress is refused and never queued instead", async (t) => {
+  const { h, plugin, channel, json } = setup(t);
+  h.agents.set(session, { id: session, status: "idle", phase: { kind: "idle", lastTurn: 7 } });
+  const sent = [];
+  h.ctx.controller = { prompt: async (input) => (sent.push(input), { accepted: true }) };
+  const id = "aaaaaaaa-bbbb-4ccc-8ddd-000000000002";
+  leaveSteer(channel, id, "Stop.");
+  plugin.tick();
+  const done = await until(() => json("prompts", session, `${id}.json`).refused && json("prompts", session, `${id}.json`));
+  assert.equal(done.refused, "No turn is in progress to steer");
+  assert.equal(sent.length, 0, "Harness is never asked: its steer would start a turn");
+});
+
+test("a steer to a session that waits on a question is refused", async (t) => {
+  const { h, plugin, channel, json } = setup(t);
+  h.agents.set(session, { id: session, status: "running", phase: { kind: "running", turn: 3 } });
+  const sent = [];
+  h.ctx.controller = { prompt: async (input) => (sent.push(input), { accepted: true }) };
+  const request = question(new AbortController().signal);
+  h.waterfall("user-questions/request", request, () => new Promise(() => {}));
+  await until(() => fs.readdirSync(path.join(channel, "asks")).length > 0);
+  const id = "aaaaaaaa-bbbb-4ccc-8ddd-000000000003";
+  leaveSteer(channel, id, "Stop.");
+  plugin.tick();
+  const done = await until(() => json("prompts", session, `${id}.json`).refused && json("prompts", session, `${id}.json`));
+  assert.match(done.refused, /approval or a question/);
+  assert.equal(sent.length, 0);
+});
+
+test("a steer to a host with no session controller is refused at once", async (t) => {
+  const { h, plugin, channel, json } = setup(t);
+  h.agents.set(session, { id: session, status: "running", phase: { kind: "running", turn: 2 } });
+  const id = "aaaaaaaa-bbbb-4ccc-8ddd-000000000005";
+  leaveSteer(channel, id, "Stop.");
+  plugin.tick();
+  const done = await until(() => json("prompts", session, `${id}.json`).refused && json("prompts", session, `${id}.json`));
+  assert.match(done.refused, /takes no messages/);
+});
+
+test("a steer whose turn ended while Harness took it names no turn", async (t) => {
+  const { h, plugin, channel, json } = setup(t);
+  const agent = { id: session, status: "running", phase: { kind: "running", turn: 4 } };
+  h.agents.set(session, agent);
+  h.ctx.controller = {
+    prompt: async () => {
+      agent.status = "running";
+      agent.phase = { kind: "running", turn: 5 };
+      return { accepted: true };
+    },
+  };
+  const id = "aaaaaaaa-bbbb-4ccc-8ddd-000000000004";
+  leaveSteer(channel, id, "Stop.");
+  plugin.tick();
+  const done = await until(() => json("prompts", session, `${id}.json`).startedAt && json("prompts", session, `${id}.json`));
+  assert.equal(done.steeredInto, undefined, "it may have started a turn of its own");
+});
+
+test("a named start uses a session-only model and effort; the host lists available efforts", async (t) => {
   const { h, plugin, channel, json } = setup(t);
   h.agents.set(session, { id: session });
   const calls = [];
@@ -178,9 +267,10 @@ test("a named model switches the session first and keeps Harness's default; the 
     },
   };
   h.ctx.controller = {
+    resolveAgent: async (id) => ({ agent: { model: { select: (choice) => calls.push(["session-only", id, choice]) } } }),
     modelCatalog: async () => ({
       default: current,
-      groups: [{ id: "deepseek-official", name: "DeepSeek", models: [{ id: "deepseek-flash", name: "Flash", reasoning: {} }, { id: "deepseek-pro", name: "Pro" }] }],
+      groups: [{ id: "deepseek-official", name: "DeepSeek", models: [{ id: "deepseek-flash", name: "Flash", reasoning: {} }, { id: "deepseek-pro", name: "Pro", reasoning: { efforts: [{ id: "low", name: "Low" }], defaultEffort: "low" } }] }],
     }),
     // Harness saves a session's choice as the default for new sessions too.
     selectModel: async (request) => {
@@ -206,20 +296,34 @@ test("a named model switches the session first and keeps Harness's default; the 
 
   const starts = path.join(channel, "starts", "4242");
   fs.mkdirSync(starts, { recursive: true });
-  fs.writeFileSync(path.join(starts, `${id}.json`), JSON.stringify({ id, cwd: "/work", text: "hi", at: 1, expiresAt: Date.now() + 60_000, model: pro }));
+  fs.writeFileSync(path.join(starts, `${id}.json`), JSON.stringify({ id, cwd: path.join(channel, "work"), text: "hi", at: 1, expiresAt: Date.now() + 60_000, model: { ...pro, reasoningEffort: "low" } }));
   plugin.tick();
   await until(() => json("starts", "4242", `${id}.json`).startedAt);
   const made = "session-00000009-2222-4333-8444-555555555555";
-  assert.deepEqual(calls.splice(0), [["select", made, "deepseek-pro"], ["default", "deepseek-flash"], ["prompt", made]]);
+  assert.deepEqual(calls.splice(0), [["session-only", made, { ...pro, reasoningEffort: "low" }], ["prompt", made]]);
+  assert.equal(current.reasoningEffort, "high");
+  const invalid = "unsupported-effort";
+  fs.writeFileSync(path.join(starts, `${invalid}.json`), JSON.stringify({
+    id: invalid, cwd: path.join(channel, "work"), text: "hi",
+    model: { ...pro, reasoningEffort: "high" },
+  }));
+  plugin.tick();
+  assert.match(await until(() => json("starts", "4242", `${invalid}.json`).refused), /does not offer effort high/);
+  assert.equal(json("starts", "4242", `${invalid}.json`).sessionId, undefined);
+  assert.deepEqual(calls.splice(0), []);
+
 
   const listed = await until(() => {
     plugin.tick();
     return json("hosts", "4242.json").models;
   });
-  assert.equal(json("hosts", "4242.json").channelVersion, 2);
+  assert.equal(json("hosts", "4242.json").channelVersion, 4);
   assert.deepEqual(listed, {
-    default: { provider: "deepseek-official", model: "deepseek-flash" },
-    groups: [{ id: "deepseek-official", name: "DeepSeek", models: [{ id: "deepseek-flash", name: "Flash" }, { id: "deepseek-pro", name: "Pro" }] }],
+    default: { provider: "deepseek-official", model: "deepseek-flash", reasoningEffort: "high" },
+    groups: [{ id: "deepseek-official", name: "DeepSeek", models: [
+      { id: "deepseek-flash", name: "Flash" },
+      { id: "deepseek-pro", name: "Pro", reasoning: { efforts: [{ id: "low", name: "Low" }], defaultEffort: "low" } },
+    ] }],
   });
 });
 
@@ -236,7 +340,9 @@ test("a start makes a session in the folder's workspace and queues its first mes
   const { h, plugin, channel, json } = setup(t);
   const made = [];
   const sent = [];
-  h.ctx.workspaces = { list: () => [{ id: "ws-1", path: "/work/known" }] };
+  const knownFolder = path.join(channel, "斗蛐蛐2");
+  const otherFolder = path.join(channel, "other");
+  h.ctx.workspaces = { list: () => [{ id: "ws-1", path: knownFolder }] };
   h.ctx.controller = {
     create: async (request) => {
       made.push(request);
@@ -254,13 +360,14 @@ test("a start makes a session in the folder's workspace and queues its first mes
   const other = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   const ask = (id, cwd) =>
     fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, cwd, text: `hello ${id}`, at: 1, expiresAt: Date.now() + 60_000 }));
-  ask(known, "/work/known");
+  // The HUD can join the last path component with a forward slash on Windows.
+  ask(known, `${path.dirname(knownFolder)}/${path.basename(knownFolder)}`);
   plugin.tick();
   await until(() => json("starts", "4242", `${known}.json`).startedAt);
-  ask(other, "/work/other");
+  ask(other, otherFolder);
   plugin.tick();
   await until(() => json("starts", "4242", `${other}.json`).startedAt);
-  assert.deepEqual(made, [{ workspaceId: "ws-1" }, { cwd: "/work/other" }]);
+  assert.deepEqual(made, [{ workspaceId: "ws-1" }, { cwd: otherFolder }]);
   const first = json("starts", "4242", `${known}.json`);
   assert.equal(first.sessionId, "session-00000001-2222-4333-8444-555555555555");
   assert.deepEqual(
@@ -279,7 +386,7 @@ test("a start waits for the controller, and refusals and expiry are written", as
   const dir = path.join(channel, "starts", "4242");
   fs.mkdirSync(dir, { recursive: true });
   const ask = (id, more = {}) =>
-    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, cwd: "/work", text: "hi", at: 1, expiresAt: Date.now() + 60_000, ...more }));
+    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, cwd: path.join(channel, "work"), text: "hi", at: 1, expiresAt: Date.now() + 60_000, ...more }));
   ask("waits");
   ask("relative", { cwd: "work" });
   plugin.tick();

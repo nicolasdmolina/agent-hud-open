@@ -29,6 +29,8 @@ pub(super) struct Taken {
     pub(super) marks: u64,
     /// The decision was handed to its adapter (`hand_over`).
     pub(super) handed: bool,
+    /// The request had no time of its own (`NEVER`): put back, it has none.
+    pub(super) timeless: bool,
 }
 
 impl State {
@@ -62,9 +64,15 @@ impl Requests {
                 return None;
             }
             let Taken {
-                created_ms, marks, ..
+                created_ms,
+                marks,
+                timeless,
+                ..
             } = state.taken.remove(id)?;
-            let deadline_ms = created_ms.saturating_add(state.hold_ms as i64);
+            let deadline_ms = match timeless {
+                true => super::NEVER,
+                false => created_ms.saturating_add(state.hold_ms as i64),
+            };
             state.dismissed.remove(id);
             view["id"] = Value::String(id.into());
             let wait = state.begin_wait();

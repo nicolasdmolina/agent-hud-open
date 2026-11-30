@@ -217,8 +217,50 @@ fn native_quota_summary_supplies_exact_windows_with_account_identity() {
     assert_eq!(reading.quotas[2]["shortLabel"], "3rd-party 7d");
     assert!((reading.quotas[2]["usedPercent"].as_f64().unwrap() - 80.0).abs() < 0.001);
     assert_eq!(reading.quotas[2]["modelFamilies"], json!(["claude", "gpt"]));
+    assert_eq!(reading.quotas[0]["windowKey"], "antigravity:gemini-weekly");
+    assert_eq!(reading.quotas[1]["windowKey"], "antigravity:gemini-5h");
+    assert_eq!(reading.quotas[2]["windowKey"], "antigravity:3p-weekly");
+    assert_eq!(reading.quotas[3]["windowKey"], "antigravity:3p-5h");
     assert_eq!(reading.quotas[3]["shortLabel"], "3rd-party 5h");
     assert_eq!(reading.quotas[3]["account"], "Me@Example.com");
+}
+
+#[test]
+fn summary_window_keys_stay_stable_across_accounts() {
+    let summary = json!({
+        "response": {
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {"bucketId": "gemini-weekly", "displayName": "Weekly Limit Remaining", "window": "weekly", "remainingFraction": 0.75},
+                    {"bucketId": "gemini-5h", "displayName": "Five Hour Limit Remaining", "window": "5h", "remainingFraction": 0.5}
+                ]
+            }]
+        }
+    });
+    let mut second = status_body();
+    second["userStatus"]["email"] = json!("work@example.com");
+    let mut host = FakeHost::new("/u");
+    host.natives.insert(
+        ("antigravity".into(), "ReadAccounts".into()),
+        Ok(json!({
+            "accounts": [
+                {"source": "service-1", "status": status_body(), "summary": summary},
+                {"source": "service-2", "status": second, "summary": summary}
+            ]
+        })),
+    );
+    let reading = read(&host).unwrap();
+    assert_eq!(reading.quotas.len(), 4);
+    assert_ne!(reading.quotas[0]["id"], reading.quotas[2]["id"]);
+    assert_ne!(
+        reading.quotas[0]["accountId"],
+        reading.quotas[2]["accountId"]
+    );
+    assert_eq!(reading.quotas[0]["windowKey"], "antigravity:gemini-weekly");
+    assert_eq!(reading.quotas[2]["windowKey"], "antigravity:gemini-weekly");
+    assert_eq!(reading.quotas[1]["windowKey"], "antigravity:gemini-5h");
+    assert_eq!(reading.quotas[3]["windowKey"], "antigravity:gemini-5h");
 }
 
 fn report(email: &str, observed_at: &str, remaining: f64, reset: &str) -> Value {
@@ -272,13 +314,14 @@ fn cli_summary_supersedes_native_same_account_and_keeps_other_accounts() {
             "accounts":[{"source":"ide-1","status":status_body()},{"source":"ide-2","status":other}],
             "cliExecutable":"/installed/agy"
         })));
+    let observed = chrono::Utc::now().to_rfc3339();
     host.account_reports.insert(
         "antigravity".into(),
         vec![report(
             "me@example.com",
-            "2026-10-23T08:00:00Z",
+            &observed,
             0.75,
-            "2026-10-30T00:00:00Z",
+            "2099-10-30T00:00:00Z",
         )],
     );
     let reading = read(&host).unwrap();
@@ -293,10 +336,66 @@ fn cli_summary_supersedes_native_same_account_and_keeps_other_accounts() {
     assert_eq!(cli_rows.len(), 1);
     assert_eq!(cli_rows[0]["windowDurationSeconds"], 604800);
     assert_eq!(
-        reading.account.as_ref().unwrap()["checkedAt"],
-        "2026-10-23T08:00:00+00:00"
+        timestamp(reading.account.as_ref().unwrap(), "checkedAt"),
+        chrono::DateTime::parse_from_rfc3339(&observed).ok()
     );
     assert!(host.started.borrow().is_empty());
+}
+
+/// A report the CLI stopped sending days ago gives way to a service that
+/// reads the same account now, with or without its team; another account's
+/// old report stays, as nothing reads it now.
+#[test]
+fn a_stale_cli_report_gives_way_to_a_service_reading_the_account_now() {
+    for team in [None, Some("team-1")] {
+        let mut status = status_body();
+        if let Some(team) = team {
+            status["userStatus"]["teamId"] = json!(team);
+        }
+        let mut host = FakeHost::new("/u");
+        host.natives.insert(
+            ("antigravity".into(), "ReadAccounts".into()),
+            Ok(json!({"accounts":[{"source":"desktop","client":"antigravity","status":status}]})),
+        );
+        host.account_reports.insert(
+            "antigravity".into(),
+            vec![
+                report(
+                    "me@example.com",
+                    "2026-10-23T08:00:00Z",
+                    0.75,
+                    "2099-10-30T00:00:00Z",
+                ),
+                report(
+                    "work@example.com",
+                    "2026-10-23T08:00:00Z",
+                    0.5,
+                    "2099-10-30T00:00:00Z",
+                ),
+            ],
+        );
+        let reading = read(&host).unwrap();
+        let rows = |email: &str| {
+            let account = reading
+                .account
+                .iter()
+                .chain(&reading.additional_accounts)
+                .find(|row| row["label"].as_str().map(str::to_lowercase).as_deref() == Some(email))
+                .unwrap_or_else(|| panic!("{email} is kept"));
+            reading
+                .quotas
+                .iter()
+                .filter(|quota| quota["accountId"] == account["id"])
+                .collect::<Vec<_>>()
+        };
+        let mine = rows("me@example.com");
+        assert_eq!(mine.len(), 2, "the service's two families, team {team:?}");
+        assert!(mine.iter().all(|quota| quota["status"] != "stale"));
+        let work = rows("work@example.com");
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0]["status"], "stale");
+        assert_eq!(reading.additional_accounts.len(), 1);
+    }
 }
 
 #[test]
@@ -438,9 +537,9 @@ fn an_account_signed_in_to_in_several_clients_is_read_through_each() {
         "antigravity".into(),
         vec![report(
             "me@example.com",
-            "2026-10-23T08:00:00Z",
+            &chrono::Utc::now().to_rfc3339(),
             0.75,
-            "2026-10-30T00:00:00Z",
+            "2099-10-30T00:00:00Z",
         )],
     );
     let reading = read(&host).unwrap();

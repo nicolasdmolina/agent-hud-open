@@ -14,6 +14,7 @@ import type { DisplayProps } from "./controls";
 /** Everything "HUD style" resets: mode, place, sizes, look and glow. */
 const styleKeys = [
   "mode",
+  "glowEnabled",
   "glowStyle",
   "glowEffect",
   "breathSeconds",
@@ -36,7 +37,13 @@ const styleKeys = [
   "showsNumbers",
   "greyNumbers",
   "greyNumberOpacity",
+  "shortestWindowFirst",
   "separatesAgents",
+  "autoHide",
+  "restStyle",
+  "restBarLength",
+  "restBarThickness",
+  "restBarColor",
   "appearance",
   "solidTransparency",
 ] as const;

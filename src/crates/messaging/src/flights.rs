@@ -1,4 +1,5 @@
-//! The paper plane: one flight for each pass, and one back once an answer reads.
+//! The paper plane: one flight for each pass, and one back once an answer reads;
+//! one too for the person's own words from the clipboard window.
 use super::*;
 use serde::Serialize;
 
@@ -6,7 +7,7 @@ impl Messaging {
     /// Throws the plane back once for each message whose answer arrived: the
     /// collector's live facts say a turn ended (nothing is read while one
     /// runs), the message's own turn is found and ended, and its reply reads
-    /// as get_message would give it. Its own turn ended with nothing to read:
+    /// from the recipient's transcript. Its own turn ended with nothing to read:
     /// given up a minute on, not flown. Its own turn not found yet: looked for
     /// again, until the two-hour cutoff. A turn that ended long after is not
     /// flown; a message answered with send_message is already settled (its
@@ -50,8 +51,7 @@ impl Messaging {
             let Some(found) = transcript::answer(host, message) else {
                 continue;
             };
-            // Where the turn was found, as get_message keeps it: the next
-            // look starts there.
+            // Where the turn was found: the next look starts there.
             if message.turn.as_ref() != Some(&found.turn) {
                 message.turn = Some(found.turn.clone());
                 changed = true;
@@ -59,16 +59,22 @@ impl Messaging {
             if !found.done {
                 continue;
             }
+            // Asked and not answered with a reply: Agent HUD follows up a
+            // minute after this turn ended (`follow_ups`).
+            if message.asked
+                && message.ended_at_ms.is_none()
+                && message.replied_by.is_none()
+                && !replies.contains(&message.id)
+            {
+                message.ended_at_ms = Some(ended_at(&found, live, now));
+                changed = true;
+            }
             if replies.contains(&message.id) {
                 message.answered = true;
                 changed = true;
                 continue;
             }
-            if let Some(answer) = &found.answer {
-                if transcript::live_only(&message.to.client) {
-                    self.answers
-                        .keep(&message.id, answer, found.ended_at.clone());
-                }
+            if found.answer.is_some() {
                 message.answered = true;
                 flights.push(message.clone());
                 continue;
@@ -76,15 +82,7 @@ impl Messaging {
             // Nothing to read a minute after its own turn ended (when that
             // is not known, the session's latest turn, which ended after it):
             // no plane, and no more looks.
-            let ended = found
-                .ended_at
-                .as_ref()
-                .and_then(Value::as_str)
-                .or(live["endedAt"].as_str())
-                .map(transcript::at)
-                .filter(|at| *at > 0)
-                .unwrap_or(now);
-            if now - ended > ANSWER_WAIT_MS {
+            if now - ended_at(&found, live, now) > ANSWER_WAIT_MS {
                 message.answered = true;
                 changed = true;
             }
@@ -131,6 +129,22 @@ pub struct Flight {
     pub falls: bool,
 }
 
+/// The person as a flight's sender: their own words from the clipboard
+/// window leave from its end of the dock, the bubble, not from an agent's
+/// mark. Around the notch that end sits on the tail's side, the right.
+pub const PERSON: &str = "person";
+
+/// The person's words on their way to `to`, a session there is or one that
+/// appears (`arrives`).
+pub(crate) fn person_flight(to: &Party, arrives: bool) -> Flight {
+    let person = Party {
+        client: PERSON.into(),
+        session_id: String::new(),
+        title: None,
+    };
+    flight(&person, to, false, arrives, false)
+}
+
 /// One flight from `from`'s mark to `to`'s.
 pub(crate) fn flight(
     from: &Party,
@@ -152,4 +166,17 @@ pub(crate) fn flight(
         arrives,
         falls,
     }
+}
+
+/// When the message's own turn ended: as its conversation says, else as the
+/// session's latest turn says (it ended after), else now.
+fn ended_at(found: &transcript::Found, live: &Value, now: i64) -> i64 {
+    found
+        .ended_at
+        .as_ref()
+        .and_then(Value::as_str)
+        .or(live["endedAt"].as_str())
+        .map(transcript::at)
+        .filter(|at| *at > 0)
+        .unwrap_or(now)
 }

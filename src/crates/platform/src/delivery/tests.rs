@@ -150,10 +150,15 @@ fn antigravity_targets_and_delivery_preserve_durable_identity() {
         Operation::Start,
         Operation::Steer,
         Operation::Enqueue,
+        Operation::Interrupt,
     ] {
         assert!(capability.operations.contains(&operation));
     }
     assert_eq!(capability.operations, antigravity::OPERATIONS);
+    assert!(!capability
+        .notice
+        .to_ascii_lowercase()
+        .contains("unavailable"));
     assert_eq!(service.targets(SystemTime::now())[0].reachable, None);
     let receipt = service.send(request(Provider::Antigravity)).unwrap();
     assert_eq!(receipt.state, DeliveryState::Started);
@@ -437,6 +442,12 @@ fn deepseek_words_go_to_the_plugin_under_harnesss_own_session_id() {
     let receipt = service.send(harness_request()).unwrap();
     assert_eq!(receipt.state, DeliveryState::Waiting);
     assert_eq!(receipt.session_id, HARNESS);
+    // Harness's bare session id matches the snapshot-prefixed target too.
+    let mut bare = harness_request();
+    bare.session_id = HARNESS_OWN.into();
+    bare.request_id = "req_bare_harness".into();
+    let bare_receipt = service.send(bare).unwrap();
+    assert_eq!(bare_receipt.state, DeliveryState::Waiting);
     let payload: Value =
         serde_json::from_slice(&fs::read(fixture.harness_prompt()).unwrap()).unwrap();
     assert_eq!(payload["id"], REQUEST);
@@ -920,6 +931,11 @@ mod native {
             let mutation = frame_read(&mut socket);
             assert_eq!(mutation["method"], "thread-follower-start-turn");
         });
+        // Keep the thread open so the queue would be eligible after a safe refusal.
+        let locks = fixture.paths().codex_data.join("thread-writer-locks");
+        fs::create_dir_all(&locks).unwrap(); // plain directory
+        let lock = fs::File::create(locks.join(format!("{THREAD}.lock"))).unwrap();
+        lock.lock().unwrap();
         let service = fixture.service(Provider::Codex);
         let mut send = request(Provider::Codex);
         send.operation = Operation::Start;
@@ -1028,10 +1044,38 @@ for line in sys.stdin:
             )
             .unwrap()
         };
+        // Desktop IPC is reachable, but no desktop client owns the thread.
+        let path = fixture.paths().codex_data.join("ipc/ipc.sock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
+        let listener = UnixListener::bind(path).unwrap();
+        let worker = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let initialize = frame_read(&mut socket);
+            desktop_response(
+                &mut socket,
+                &initialize,
+                json!({"clientId":"fixture-client"}),
+            );
+            let discover = frame_read(&mut socket);
+            assert_eq!(discover["method"], "thread-owner-discovery");
+            frame_send(
+                &mut socket,
+                json!({"type":"response","requestId":discover["requestId"],"resultType":"error","error":"no-client-found"}),
+            );
+        });
         let mut send = request(Provider::Codex);
-        send.operation = Operation::Enqueue;
+        send.operation = Operation::Automatic;
+        assert!(!super::super::codex_thread_open(
+            &fixture.paths().codex_data,
+            THREAD
+        ));
         let receipt = service(Some(route.clone())).send(send.clone()).unwrap();
+        worker.join().unwrap();
         assert_eq!(receipt.state, DeliveryState::Queued);
+        assert_eq!(receipt.thread_id.as_deref(), Some(THREAD));
         assert_eq!(
             receipt.reason.as_deref(),
             Some("Queued until Codex opens the thread")
@@ -1050,7 +1094,7 @@ for line in sys.stdin:
             added["message"]["params"],
             json!({"threadId":THREAD,"clientUserMessageId":format!("agent-hud:{REQUEST}"),"input":[{"type":"text","text":"fixture prompt only","text_elements":[]}]})
         );
-        // A thread an app holds open: queued with nothing more to do.
+        // An open thread without direct IPC falls back to the same queue.
         let locks = fixture.paths().codex_data.join("thread-writer-locks");
         fs::create_dir_all(&locks).unwrap(); // plain directory
         let lock = fs::File::create(locks.join(format!("{THREAD}.lock"))).unwrap();
@@ -1060,10 +1104,28 @@ for line in sys.stdin:
             THREAD
         ));
         send.request_id = "00000000-0000-4000-8000-000000000004".into();
-        let receipt = service(Some(route)).send(send.clone()).unwrap();
+        send.operation = Operation::Automatic;
+        let receipt = service(Some(route.clone())).send(send.clone()).unwrap();
         assert_eq!(
             (receipt.state, receipt.reason),
             (DeliveryState::Queued, None)
+        );
+        assert_eq!(receipt.thread_id.as_deref(), Some(THREAD));
+        send.operation = Operation::Steer;
+        send.request_id = "00000000-0000-4000-8000-000000000006".into();
+        let receipt = service(Some(route)).send(send.clone()).unwrap();
+        assert_eq!(receipt.state, DeliveryState::Failed);
+        let lines = fs::read_to_string(&log).unwrap();
+        let queued: Vec<_> = lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["message"]["method"] == "thread/queue/add")
+            .collect();
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[1]["message"]["params"]["threadId"], THREAD);
+        assert_eq!(
+            queued[1]["message"]["params"]["clientUserMessageId"],
+            "agent-hud:00000000-0000-4000-8000-000000000004"
         );
         lock.unlock().unwrap();
         assert!(!super::super::codex_thread_open(
@@ -1071,6 +1133,7 @@ for line in sys.stdin:
             THREAD
         ));
         // No daemon and no route: nothing was sent.
+        send.operation = Operation::Enqueue;
         send.request_id = "00000000-0000-4000-8000-000000000005".into();
         let receipt = service(None).send(send).unwrap();
         assert_eq!(receipt.state, DeliveryState::Failed);
@@ -1253,4 +1316,133 @@ echo '{"id":2,"result":{"queuedSubmission":{"id":"q1"}}}'
             worker.join().unwrap();
         }
     }
+}
+
+#[test]
+fn a_steer_naming_no_turn_is_refused_for_a_client_that_finds_no_turn_itself() {
+    let fixture = Fixture::new();
+    fixture.checkin();
+    let service = fixture.service(Provider::Claude);
+    let mut steer = request(Provider::Claude);
+    steer.operation = Operation::Steer;
+    assert!(matches!(service.send(steer), Err(Failure::Unsupported(_))));
+    assert!(!fixture.prompt().exists(), "nothing was left");
+}
+
+#[test]
+fn a_deepseek_steer_waits_for_the_plugin_and_names_the_turn_it_went_into() {
+    let fixture = Fixture::new();
+    let service = fixture.harness();
+    fixture.harness_checkin();
+    let mut steer = harness_request();
+    steer.operation = Operation::Steer;
+    // A plugin older than channel version 3 takes no steer.
+    assert!(matches!(
+        service.send(steer.clone()),
+        Err(Failure::Unsupported(reason)) if reason.contains("older Agent HUD plugin")
+    ));
+    let folder = fixture.harness_channel().join("sessions");
+    atomic_json(
+        &folder.join(format!("{HARNESS_OWN}.json")),
+        &json!({"at":millis(SystemTime::now()),"host":1,"channelVersion":3}),
+    )
+    .unwrap();
+    let file = fixture.harness_prompt();
+    let plugin = std::thread::spawn(move || {
+        for _ in 0..400 {
+            if let Some(left) = fs::read(&file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            {
+                atomic_json(&file, &json!({"takenAt":1,"startedAt":2,"steeredInto":"7"})).unwrap();
+                return left;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no steer was left");
+    });
+    let receipt = service.send(steer).unwrap();
+    let left = plugin.join().unwrap();
+    assert_eq!(left["mode"], "steer");
+    assert_eq!(
+        left["expiresAt"].as_u64().unwrap() - left["at"].as_u64().unwrap(),
+        8_000,
+        "a steer is taken only while it is current"
+    );
+    assert_eq!(
+        receipt.state,
+        DeliveryState::Steered,
+        "{:?}",
+        receipt.reason
+    );
+    assert_eq!(receipt.turn_id.as_deref(), Some("7"));
+}
+
+#[test]
+fn codex_open_threads_and_active_checks_exclude_archived_deleted_and_subagents() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("codex");
+    let locks = data.join("thread-writer-locks");
+    let archived = data.join("archived_sessions");
+    let sessions = data.join("sessions");
+    fs::create_dir_all(&locks).unwrap(); // plain directory
+    fs::create_dir_all(&archived).unwrap(); // plain directory
+    fs::create_dir_all(&sessions).unwrap(); // plain directory
+
+    let locked = fs::File::create(locks.join("t-open.lock")).unwrap();
+    locked.lock().unwrap();
+    let _unlocked = fs::File::create(locks.join("t-closed.lock")).unwrap();
+    let in_snap = fs::File::create(locks.join("t-in-snap.lock")).unwrap();
+    in_snap.lock().unwrap();
+    assert_eq!(
+        codex_open_threads_excluding(&data, |id| id == "t-in-snap"),
+        vec!["t-open"]
+    );
+    assert!(codex_thread_active(&data, "t-open"));
+    assert!(!codex_thread_active(&data, "t-closed"));
+    assert!(!codex_thread_active(&data, "t-deleted"));
+
+    // An archived rollout in archived_sessions disqualifies even a locked id.
+    fs::write(archived.join("rollout-2026-t-open.jsonl"), "{}\n").unwrap();
+    assert!(codex_thread_archived(&data, "t-open"));
+    assert!(!codex_thread_active(&data, "t-open"));
+
+    // state_5.sqlite distinguishes active root threads from archived, deleted, and subagent rows.
+    let db = rusqlite::Connection::open(data.join("state_5.sqlite")).unwrap();
+    db.execute(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER NOT NULL, rollout_path TEXT NOT NULL, source TEXT NOT NULL)",
+        [],
+    )
+    .unwrap();
+    let live_rollout = sessions.join("rollout-t-live.jsonl");
+    fs::write(&live_rollout, "{}\n").unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1, 0, ?2, 'vscode')",
+        rusqlite::params!["t-live", live_rollout.to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES ('t-db-archived', 1, ?1, 'vscode')",
+        rusqlite::params![live_rollout.to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES ('t-subagent', 0, ?1, '{\"subagent\":{\"other\":\"guardian\"}}')",
+        rusqlite::params![live_rollout.to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES ('t-missing-file', 0, ?1, 'vscode')",
+        rusqlite::params![sessions.join("gone.jsonl").to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    drop(db);
+
+    assert!(codex_thread_active(&data, "t-live"));
+    assert!(!codex_thread_archived(&data, "t-live"));
+    assert!(!codex_thread_active(&data, "t-db-archived"));
+    assert!(codex_thread_archived(&data, "t-db-archived"));
+    assert!(!codex_thread_active(&data, "t-subagent"));
+    assert!(codex_thread_archived(&data, "t-subagent"));
+    assert!(!codex_thread_active(&data, "t-missing-file"));
 }

@@ -9,6 +9,7 @@ use std::{
 mod places;
 pub use places::Places;
 use places::{antigravity, opencode, pi, qoder, trae_mcp};
+mod codex_toml;
 mod deepseek;
 mod mcp_json;
 mod skill;
@@ -19,6 +20,10 @@ pub use skill::{SkillState, SKILL_FOLDER};
 
 /// The name each client knows Agent HUD's MCP server by.
 pub const SERVER_NAME: &str = "agent-hud";
+
+/// What an entry Agent HUD writes puts after `--mcp`, followed by the id of
+/// the client the entry is in: the server then knows which client started it.
+pub const CLIENT_ARGUMENT: &str = "--client=";
 
 /// A client Settings can give HUD tools to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +82,15 @@ impl Client {
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
         }
+    }
+
+    /// The arguments this client's entry starts Agent HUD's server with:
+    /// `--mcp` and the client it is in. The server cannot tell its client by
+    /// its environment: an app started from a Claude Code session inherits
+    /// that session's id, and a DeepSeek Harness app opened that way had every
+    /// call taken for that Claude Code session's.
+    pub fn server_args(self) -> [String; 2] {
+        ["--mcp".into(), format!("{CLIENT_ARGUMENT}{}", self.id())]
     }
 
     /// The vendor's own name for the client.
@@ -192,17 +206,17 @@ impl Client {
             .ok_or("This client adds MCP servers with its own command")?;
         let target = crate::hooks::settings_target(&file)?;
         let original = read(&target)?;
+        let server = executable.map(|path| (path, self.server_args()));
+        let server = server.as_ref().map(|(path, args)| (*path, &args[..]));
         let updated = match self {
-            Self::ZCode => mcp_json::edit_zcode(self.name(), original.as_deref(), executable)?,
-            Self::OpenCode => {
-                mcp_json::edit_opencode(self.name(), original.as_deref(), executable)?
-            }
-            Self::DeepSeek => deepseek::edit(original.as_deref(), executable)?,
+            Self::ZCode => mcp_json::edit_zcode(self.name(), original.as_deref(), server)?,
+            Self::OpenCode => mcp_json::edit_opencode(self.name(), original.as_deref(), server)?,
+            Self::DeepSeek => deepseek::edit(original.as_deref(), server)?,
             Self::ClaudeCode | Self::Codex => unreachable!("no settings file"),
             Self::Trae | Self::TraeCn => {
-                mcp_json::edit_quoted(self.name(), original.as_deref(), executable)?
+                mcp_json::edit_quoted(self.name(), original.as_deref(), server)?
             }
-            _ => mcp_json::edit(self.name(), original.as_deref(), executable)?,
+            _ => mcp_json::edit(self.name(), original.as_deref(), server)?,
         };
         if updated == original {
             return Ok(false);
@@ -226,6 +240,22 @@ impl Client {
     pub fn remove_skill(self, places: &Places) -> Result<(), String> {
         skill::remove(&self.skills(places))
     }
+}
+
+/// Points Agent HUD's entry in Codex's `config.toml` (`file`) at `executable`
+/// with Codex's own arguments, changing only its command and args. Returns
+/// whether the file changed; an error when it lists no entry Agent HUD can
+/// change, so the caller can fall back to Codex's command line.
+pub fn repoint_codex_server(file: &Path, executable: &Path) -> Result<bool, String> {
+    let target = crate::hooks::settings_target(file)?;
+    let original = read(&target)?.ok_or("Codex's config.toml is missing")?;
+    let updated = codex_toml::repoint(&original, executable, &Client::Codex.server_args())
+        .ok_or("Codex's config.toml lists no agent-hud server Agent HUD can change")?;
+    if updated == original {
+        return Ok(false);
+    }
+    crate::hooks::write_settings(&target, Some(updated.as_bytes()))?;
+    Ok(true)
 }
 
 /// Settings files are small; anything bigger is not one Agent HUD should edit.

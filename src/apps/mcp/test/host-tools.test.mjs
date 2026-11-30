@@ -57,7 +57,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 }
 async function connect(engineFile, env = {}, options = {}) {
   const client = new Client({ name: "relay-test", version: "0.0.0" }, options);
-  const { CLAUDE_CODE_SESSION_ID: _, ...rest } = process.env;
+  const {
+    CLAUDE_CODE_SESSION_ID: _,
+    AGENTHUD_MCP_CLIENT: __,
+    ...rest
+  } = process.env;
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -82,6 +86,13 @@ const reader = {
   description: "A reading tool of the host.",
   inputSchema: { type: "object", properties: {} },
   readOnly: true,
+};
+
+/** A sending call's params without the relay's own name for the call, which
+ * must be a UUID: the app answers by it when the call's answer is lost. */
+const unnamed = ({ call, ...params }) => {
+  assert.match(call, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  return params;
 };
 
 test("host tools are listed with their schema and hand the Codex caller from the call", async () => {
@@ -114,10 +125,57 @@ test("host tools are listed with their schema and hand the Codex caller from the
     const call = fake
       .requests()
       .find((request) => request.method === "host_tool");
-    assert.deepEqual(call.params, {
+    assert.deepEqual(unnamed(call.params), {
       name: "some_tool",
       arguments: { text: "hello" },
       caller: { client: "codex", sessionId: "thread-1", turnId: "turn-9" },
+      parent: process.pid,
+    });
+    await client.callTool({
+      name: "some_tool",
+      arguments: { text: "from work mode" },
+      _meta: {
+        "x-codex-turn-metadata": JSON.stringify({
+          thread_id: "work-thread-2",
+          turn_id: "turn-10",
+        }),
+      },
+    });
+    const workCall = fake
+      .requests()
+      .filter((request) => request.method === "host_tool")
+      .at(-1);
+    assert.deepEqual(unnamed(workCall.params), {
+      name: "some_tool",
+      arguments: { text: "from work mode" },
+      caller: {
+        client: "codex",
+        sessionId: "work-thread-2",
+        turnId: "turn-10",
+      },
+      parent: process.pid,
+    });
+    // Generic `thread_id` must not shadow an explicit Antigravity conversation id.
+    await client.callTool({
+      name: "some_tool",
+      arguments: { text: "from antigravity" },
+      _meta: {
+        thread_id: "unrelated-thread",
+        "antigravity.google/conversation_id": "cascade-99",
+      },
+    });
+    const agCall = fake
+      .requests()
+      .filter((request) => request.method === "host_tool")
+      .at(-1);
+    assert.deepEqual(unnamed(agCall.params), {
+      name: "some_tool",
+      arguments: { text: "from antigravity" },
+      caller: {
+        client: "antigravity",
+        sessionId: "cascade-99",
+        turnId: null,
+      },
       parent: process.pid,
     });
   } finally {
@@ -153,6 +211,32 @@ test("a Claude Code caller comes from the environment the client started the rel
   }
 });
 
+test("another client's relay never takes Claude Code's session from the environment", async () => {
+  // A DeepSeek Harness app opened from a Claude Code session inherits its id;
+  // the entry Agent HUD wrote in Harness says who started the relay.
+  for (const [startedBy, expected] of [
+    ["deepseek", null],
+    ["cursor", null],
+    ["claudeCode", { client: "claude", sessionId: "session-7", turnId: null }],
+  ]) {
+    const fake = engine(`started-by-${startedBy}`, [tool]);
+    const client = await connect(fake.file, {
+      CLAUDE_CODE_SESSION_ID: "session-7",
+      AGENTHUD_MCP_CLIENT: startedBy,
+    });
+    try {
+      await client.callTool({ name: "some_tool", arguments: { text: "hi" } });
+      const call = fake
+        .requests()
+        .find((request) => request.method === "host_tool");
+      assert.deepEqual(call.params.caller, expected, startedBy);
+      assert.equal(call.params.parent, process.pid);
+    } finally {
+      await client.close();
+    }
+  }
+});
+
 test("an Antigravity caller comes from the conversation_id in the call's _meta", async () => {
   const fake = engine("antigravity", [tool]);
   const client = await connect(fake.file);
@@ -168,7 +252,7 @@ test("an Antigravity caller comes from the conversation_id in the call's _meta",
     const call = fake
       .requests()
       .find((request) => request.method === "host_tool");
-    assert.deepEqual(call.params, {
+    assert.deepEqual(unnamed(call.params), {
       name: "some_tool",
       arguments: { text: "hello from antigravity" },
       caller: { client: "antigravity", sessionId: "cascade-3", turnId: null },
@@ -187,7 +271,10 @@ test("without a caller the host is told so, with the process that started the re
     // DeepSeek Harness names no caller: the app looks it up by the relay's
     // parent, the Harness host whose Agent HUD plugin noted the call.
     assert.deepEqual(
-      fake.requests().find((request) => request.method === "host_tool").params,
+      unnamed(
+        fake.requests().find((request) => request.method === "host_tool")
+          .params,
+      ),
       {
         name: "some_tool",
         arguments: { text: "hi" },

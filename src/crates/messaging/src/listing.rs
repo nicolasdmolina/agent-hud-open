@@ -15,16 +15,18 @@ impl Messaging {
             .map(|row| row.target.session_id)
             .collect()
     }
-    pub(crate) fn list(&self, caller: Option<&Caller>, host: &Host<'_>) -> Value {
+    pub(crate) fn list(&self, caller: Option<&Caller>, host: &Host<'_>, extras: &[Value]) -> Value {
         let language = language(host.snapshot);
         let loaded = self.loaded();
         let mut rows = sessions(host.snapshot)
+            .chain(extras.iter())
             .map(|session| {
                 let id = session["id"].as_str().unwrap_or_default();
                 let client = session["source"].as_str().unwrap_or_default();
                 let (reachable, reason) =
                     self.reachable(client, id, &loaded, (session, host.snapshot), language);
-                let (steerable, steer_reason) = self.steerable(client, id, session, language);
+                let (steerable, steer_reason) =
+                    self.steerable(client, id, session, &loaded, language);
                 json!({
                     "id": id,
                     "client": client,
@@ -42,10 +44,18 @@ impl Messaging {
             })
             .collect::<Vec<_>>();
         rows.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
+        // The clients `start_session` starts; the phone and the person's own
+        // window also start Pi and OpenCode.
         let starts = self
             .starts
             .offers_for(&all_sessions(host.snapshot))
             .into_iter()
+            .filter(|offer| {
+                matches!(
+                    offer.provider,
+                    Provider::Claude | Provider::Codex | Provider::Antigravity | Provider::DeepSeek
+                )
+            })
             .map(|offer| {
                 (
                     offer.provider.as_str().to_owned(),
@@ -57,23 +67,49 @@ impl Messaging {
     }
 
     /// Whether a message sent with `delivery: steer` would go into a turn of
-    /// `id` in progress now: only Codex takes one, while a turn runs in a
-    /// Codex that has the thread open. Read from the snapshot, so a send
-    /// still finds out for itself.
+    /// `id` in progress now: only a client that takes one
+    /// (`Provider::takes_steer`), while a turn runs and waits on nothing, in
+    /// a Codex that has the thread open and whose desktop app (or CLI daemon)
+    /// answers, or a DeepSeek Harness session whose
+    /// plugin checked in and is new enough to take one. Read from the
+    /// snapshot, so a send still finds out for itself (a headless Harness,
+    /// for one, refuses it then).
     fn steerable(
         &self,
         client: &str,
         id: &str,
         session: &Value,
+        loaded: &std::collections::BTreeSet<String>,
         language: Language,
     ) -> (bool, String) {
-        if Provider::parse(client) != Some(Provider::Codex) {
+        let Some(provider) = Provider::parse(client).filter(|p| p.takes_steer()) else {
             return (false, words::steer_unsupported(language, client));
+        };
+        match state(session) {
+            "waitingForApproval" => return (false, words::steer_waiting(language)),
+            "idle" => return (false, words::steer_idle(language)),
+            _ => {}
         }
-        if state(session) != "idle" && delivery::codex_thread_open(&self.places.codex_data, id) {
+        let open = match provider {
+            Provider::Codex => {
+                if !delivery::codex_thread_open(&self.places.codex_data, id) {
+                    false
+                } else if !self.clients.codex_takes_steer() {
+                    return (false, words::steer_codex_unanswered(language));
+                } else {
+                    true
+                }
+            }
+            _ => {
+                self.preferences.deepseek
+                    && loaded.contains(id)
+                    && self.clients.deepseek_takes_steer(id)
+            }
+        };
+        if open {
             (true, words::steer_ready(language))
         } else {
-            (false, words::steer_idle(language))
+            (false, words::steer_closed(language, client))
         }
     }
 
@@ -247,5 +283,60 @@ mod hook_tests {
         assert_eq!(reachable, Value::Null);
         assert!(reason.contains("interactive"), "{reason}");
         assert!(reason.contains("next turn"), "{reason}");
+    }
+
+    #[test]
+    fn list_sessions_capabilities_and_client_features_agree_on_hook_clients() {
+        let root = std::env::temp_dir().join(format!(
+            "agent-hud-listing-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let clients = agent_hud_platform::delivery::LocalClients::new(
+            agent_hud_platform::delivery::LocalClientPaths {
+                claude_channel: root.join("claude"),
+                codex_data: root.join("codex"),
+                receipts: root.join("receipts"),
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        let capabilities = clients.capabilities();
+        let features = agent_hud_platform::client_features::client_features();
+        let now = chrono::Utc::now().to_rfc3339();
+        for id in [
+            "cursor",
+            "trae",
+            "trae-cn",
+            "workbuddy",
+            "codebuddy",
+            "zcode",
+            "qoder",
+            "qoder-cn",
+            "qoder-work",
+            "kimi",
+        ] {
+            let provider = Provider::parse(id).unwrap();
+            let launches = agent_hud_platform::hooks::launches_here(id);
+            let cap = capabilities
+                .iter()
+                .find(|cap| cap.provider == provider)
+                .unwrap();
+            assert_eq!(cap.supported, launches, "{id} capability");
+            assert_eq!(
+                features[id].contains(&"talk".to_owned()),
+                launches,
+                "{id} client_features"
+            );
+            let running = json!({
+                "id": format!("{id}:s1"),
+                "source": id,
+                "state": "running",
+                "hooks": {"at": now, "state": "running"},
+            });
+            let snapshot = json!({"sessions": [running.clone()]});
+            let (reachable, _) = hook_reachable(id, (&running, &snapshot), false, Language::En);
+            assert_eq!(reachable, json!(launches), "{id} hook_reachable");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

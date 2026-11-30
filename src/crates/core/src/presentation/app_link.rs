@@ -8,13 +8,18 @@ use serde_json::{json, Value};
 /// Gives `session` of `source` its client's app link, where the session
 /// has no way back yet and the host found one it can open.
 pub(super) fn stand_in(discovery: &[ProviderDiscovery], source: &str, session: &mut Value) {
+    let app = (discovery.iter())
+        .find(|found| found.id == source)
+        .and_then(|found| found.navigation_target.as_ref());
+    // A Harness session opens through the desktop app's link, so it has
+    // a way back only where that link opens on this host.
+    if app.is_none() && session["navigationTarget"]["kind"] == "deepseek-session" {
+        session["navigationTarget"] = Value::Null;
+    }
     if !session["navigationTarget"].is_null() {
         return;
     }
-    let Some(target) = (discovery.iter())
-        .find(|found| found.id == source)
-        .and_then(|found| found.navigation_target.as_ref())
-    else {
+    let Some(target) = app else {
         return;
     };
     session["navigationTarget"] = target.clone();

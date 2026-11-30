@@ -163,8 +163,10 @@ impl Runtime {
                     DemoAction::Request(id, view) => {
                         let view = demo_asked(view, now);
                         let requests = self.core.requests();
+                        // Held, as the cards these stand in for are
+                        // (Hermes's, `register_native_held`).
                         if let Some(ticket) =
-                            requests.register_native(id.clone(), view.clone(), now)
+                            requests.register_native_held(id.clone(), view.clone(), now)
                         {
                             demo.tickets.insert(id.clone(), ticket);
                             demo.views.insert(id, view);
@@ -379,6 +381,9 @@ mod tests {
             .iter()
             .filter(|bucket| bucket["selectedTokens"].as_u64().unwrap_or(0) > 0)
             .count();
-        assert!(days >= 28, "{days} days with usage");
+        // The sample rests about half its weekends and a weekday now and then
+        // (`day_pace`), so a month has some empty days; a month read whole has
+        // most days used.
+        assert!(days >= 20, "{days} days with usage");
     }
 }

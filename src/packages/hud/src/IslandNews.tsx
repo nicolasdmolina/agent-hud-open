@@ -141,12 +141,13 @@ export function useIslandNews(
       if (!activeRequestIds.has(id)) seenRequests.current.delete(id);
     }
     for (const request of requests) seenRequests.current.add(request.id);
-    // A completion reminds while its client's live status and reminders are on.
+    // A completion reminds while its client's live status and reminders are
+    // on; a client with no live status of its own follows the switch for
+    // every agent.
     const remindsOf = (source: string, sessionId?: string) => {
       const prefs = services?.sources?.[clientID(snapshot, source, sessionId)];
       return (
-        snapshot.settings.liveStatus !== false &&
-        prefs?.live !== false &&
+        (prefs?.live ?? snapshot.settings.liveStatus !== false) &&
         prefs?.reminders !== false
       );
     };
@@ -268,9 +269,27 @@ export function useIslandNews(
   };
 }
 
+/** A completion that ended without a reply: its turn failed or hit a
+ * limit, or its session closed mid-turn. */
+export const endedBadly = (event: Pick<IslandEvent, "kind" | "outcome">) =>
+  event.kind === "completion" &&
+  (event.outcome === "failed" ||
+    event.outcome === "limited" ||
+    event.outcome === "closed");
+
+/** What a completion says of how it ended. */
+export const completionLabel = (event: IslandEvent, t: Translate) =>
+  event.outcome === "failed"
+    ? t("Turn failed")
+    : event.outcome === "limited"
+      ? t("Hit a limit")
+      : event.outcome === "closed"
+        ? t("Session closed")
+        : t("New reply");
+
 export const newsTitle = (event: IslandEvent, t: Translate) =>
   event.kind === "completion"
-    ? t("New reply")
+    ? completionLabel(event, t)
     : event.kind === "quota-reset"
       ? t("Quota reset")
       : event.kind === "reset-credits"

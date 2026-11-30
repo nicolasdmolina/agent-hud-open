@@ -28,6 +28,9 @@ pub use auto_limits::{APPROVED_KEPT, APPROVED_KEPT_MS};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// The deadline of a request that waits until its client stops asking.
+const NEVER: i64 = i64::MAX;
+
 #[derive(Clone)]
 pub struct Requests(Arc<Shared>);
 
@@ -173,7 +176,17 @@ impl Requests {
     }
     /// Native adapters provide the standardized display and receive the user's
     /// standardized decision. Their source-specific reply remains in the adapter.
-    pub fn register_native(&self, id: String, mut view: Value, now_ms: i64) -> Option<Ticket> {
+    pub fn register_native(&self, id: String, view: Value, now_ms: i64) -> Option<Ticket> {
+        self.register_native_until(id, view, now_ms, false)
+    }
+    /// `held`: the card keeps the wait time (`hold.rs`, `register_native_held`).
+    fn register_native_until(
+        &self,
+        id: String,
+        mut view: Value,
+        now_ms: i64,
+        held: bool,
+    ) -> Option<Ticket> {
         #[cfg(feature = "probes")]
         self.0.probes.called("register_native", &id);
         let (sender, response) = mpsc::channel();
@@ -194,7 +207,14 @@ impl Requests {
                     wait,
                 });
             }
-            let deadline_ms = now_ms.saturating_add(state.hold_ms as i64);
+            // The client asks in its own window and keeps waiting there, so the
+            // card stays until its adapter settles it (answered, or no longer
+            // asked); the wait time is for hooks, which hold the client,
+            // and for a card whose client can go out of reach (`held`).
+            let deadline_ms = match held {
+                true => now_ms.saturating_add(state.hold_ms as i64),
+                false => NEVER,
+            };
             view["id"] = Value::String(id.clone());
             let wait = state.begin_wait();
             state.pending.push_back(Pending {

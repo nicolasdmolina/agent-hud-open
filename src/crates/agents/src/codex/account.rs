@@ -9,8 +9,8 @@ use super::limits::parse;
 use super::pi_usage::{read_pi, PI_ROUTE};
 use super::session_limits::with_sessions;
 use crate::account::{
-    append_notice, client_home_key, merge, read_by, variable, EngineStart, Host, Provider, Reading,
-    StatusPage, Unread,
+    append_notice, client_home_key, merge, read_by, variable, EngineStart, Host, Provider,
+    QuotaReading, Reading, StatusPage, Unread,
 };
 use crate::l10n::tr;
 use serde_json::{json, Value};
@@ -21,10 +21,8 @@ use std::{
 };
 
 /// Codex's plan, read through its CLI's app-server and Pi's ChatGPT
-/// sign-in. Pi and other clients spend it without Codex rollouts here, so it
-/// is read on the account interval whatever this computer does.
+/// sign-in.
 pub static PROVIDER: Provider = Provider {
-    local_work: false,
     status: Some(&STATUS),
     ..Provider::new("codex", read)
 };
@@ -35,6 +33,7 @@ static STATUS: StatusPage = StatusPage {
 };
 
 pub fn read(host: &dyn Host) -> Result<Reading, Unread> {
+    let level = host.quota_reading(super::AGENT.id);
     let executable = host.executable("codex");
     let native = match executable.as_deref() {
         Some(executable) => read_native(host, executable),
@@ -47,7 +46,15 @@ pub fn read(host: &dyn Host) -> Result<Reading, Unread> {
         )
         .map_err(|_| Unread::Failed(tr!("Install and sign in to read quota"))),
     };
-    let pi = read_pi(host).map(|found| {
+    // Pi's ChatGPT sign-in is another program's: only when Codex reads in
+    // full and Pi's own level lets its sign-in be read.
+    let pi_level = host.quota_reading(crate::pi::AGENT.id);
+    let pi = if level.allows(QuotaReading::Full) && pi_level.allows(QuotaReading::Full) {
+        read_pi(host)
+    } else {
+        Ok(None)
+    };
+    let pi = pi.map(|found| {
         found.map(|mut pi| {
             read_by(&mut pi, crate::pi::AGENT.id);
             pi

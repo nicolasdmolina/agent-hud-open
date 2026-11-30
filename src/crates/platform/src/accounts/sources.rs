@@ -45,6 +45,7 @@ impl AccountService {
                 .force
                 .insert("relay".into());
         }
+        self.update_quota_levels(&snapshot["settings"][agents::account::quota_reading::SETTING]);
         let mut enabled: HashSet<String> = snapshot["providers"]
             .as_array()
             .into_iter()
@@ -104,23 +105,20 @@ impl AccountService {
         }
         let cutoff = chrono::Utc::now().timestamp_millis() - 300_000;
         let mut running = HashSet::new();
-        let mut live = HashSet::new();
         let mut finished = HashMap::<String, i64>::new();
         for session in snapshot["sessions"].as_array().into_iter().flatten() {
             let Some(provider) = session["source"].as_str() else {
                 continue;
             };
-            // A session's state is in flight only while its newest evidence is
-            // under 30 minutes old (Open's `SessionPhase.Limits.vouched`).
-            if matches!(session["state"].as_str(), Some("running" | "waiting")) {
-                live.insert(provider.to_owned());
-                if session["liveFacts"]["observedAt"]
+            // A turn counts as running while the session was heard from in
+            // the last 5 minutes.
+            if matches!(session["state"].as_str(), Some("running" | "waiting"))
+                && session["liveFacts"]["observedAt"]
                     .as_str()
                     .and_then(date_ms)
                     .is_some_and(|at| at > cutoff)
-                {
-                    running.insert(provider.to_owned());
-                }
+            {
+                running.insert(provider.to_owned());
             }
             if let Some(at) = session["liveFacts"]["endedAt"].as_str().and_then(date_ms) {
                 finished
@@ -149,16 +147,58 @@ impl AccountService {
             state.account_homes = account_homes;
             self.shared.wake.notify_all();
         }
-        if state.enabled != enabled
-            || state.running != running
-            || state.live != live
-            || state.finished != finished
-        {
+        if state.enabled != enabled || state.running != running || state.finished != finished {
             state.enabled = enabled;
             state.running = running;
-            state.live = live;
             state.finished = finished;
             self.shared.wake.notify_all();
         }
+    }
+
+    /// Takes the levels the settings name; the reader of an agent whose level
+    /// changed reads again at once, its old reading dropped so none of it
+    /// lingers.
+    fn update_quota_levels(&self, setting: &Value) {
+        use agents::account::QuotaReading;
+        let levels = agents::account::quota_reading::levels(setting);
+        // An agent the setting does not name reads in full, as one it names
+        // `full` does: neither is a change.
+        let level = |levels: &HashMap<String, QuotaReading>, agent: &str| {
+            levels.get(agent).copied().unwrap_or(QuotaReading::Full)
+        };
+        let changed: Vec<String> = {
+            let mut held = self
+                .context
+                .quota_levels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let changed = held
+                .keys()
+                .chain(levels.keys())
+                .filter(|agent| level(&held, agent) != level(&levels, agent))
+                .cloned()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            *held = levels;
+            changed
+        };
+        if changed.is_empty() {
+            return;
+        }
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for agent in changed {
+            // Pi's level governs Codex's reader too, Cursor's Grok Bot's:
+            // they read those agents' sign-ins.
+            for reader in agents::account::quota_reading::readers(&agent) {
+                state.entries.remove(reader);
+                state.force.insert(reader.to_owned());
+            }
+        }
+        self.shared.wake.notify_all();
     }
 }

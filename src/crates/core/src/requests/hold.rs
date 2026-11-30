@@ -1,9 +1,24 @@
 //! How long a request is held: the hold every request gets, and what its
 //! running out ends.
-use super::{Content, Requests};
+//!
+//! Upstream 0.7.1 (`5b651b16`) gives a card its client asks in its own
+//! window no time of its own: it stays until its adapter settles it. The
+//! fork keeps that, and keeps the hold for the cards of a client that can
+//! go out of reach (Hermes's gateways, `register_native_held`): while its
+//! machine cannot be reached nothing can settle such a card, and the hold
+//! is what ends it (spec, "Cards, answers and being out of reach").
+use super::{Content, Requests, Ticket, NEVER};
+use serde_json::Value;
 use std::sync::PoisonError;
 
 impl Requests {
+    /// Registers a native request that keeps the wait time, as a hook's
+    /// does: the card of a client that can go out of reach. Its hold runs
+    /// out whether or not its client can be reached then, and nothing is
+    /// sent. Everything else is `register_native`.
+    pub fn register_native_held(&self, id: String, view: Value, now_ms: i64) -> Option<Ticket> {
+        self.register_native_until(id, view, now_ms, true)
+    }
     pub fn expire(&self, now_ms: i64) {
         let (expired, lapsed) = {
             let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -47,8 +62,11 @@ impl Requests {
                 false
             } else {
                 state.hold_ms = hold_ms;
+                // A card that waits on its client has no time to move.
                 for item in &mut state.pending {
-                    item.deadline_ms = item.created_ms.saturating_add(hold_ms as i64);
+                    if item.deadline_ms != NEVER {
+                        item.deadline_ms = item.created_ms.saturating_add(hold_ms as i64);
+                    }
                 }
                 true
             }

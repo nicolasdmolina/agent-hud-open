@@ -1,8 +1,8 @@
 //! Provider account readings on one worker, one at a time, with one result
 //! cache outside the Runtime mutex. A reading holds the collection gate, so it
 //! never overlaps a local pass either.
-//! Cadence (`schedule`): 240 s quiet, 120 s running, each plus a random spread
-//! of 0–60 s; a few seconds after work finishes; >= 60 s per account.
+//! Cadence (`schedule`): 180 s quiet, 120 s running, each plus a random spread
+//! of 0–60 s; 5–15 s after the last turn that ended; >= 60 s per account.
 //!
 //! Each provider states its own facts (`agents::account::Provider`): how it
 //! is read, whose work spends its windows, what a failure means. Everything
@@ -53,6 +53,8 @@ pub(super) struct AccountContext {
     pub copilot_consent: Arc<AtomicBool>,
     /// The relay addresses the owner agreed to read (`relays::CONSENT`).
     pub relay_consent: Arc<Mutex<HashSet<String>>>,
+    /// How far each agent's quota may be read (`quota_reading::SETTING`).
+    pub quota_levels: Arc<Mutex<HashMap<String, agents::account::QuotaReading>>>,
     /// A web sign-in being tried before it is kept (`WebSignInDesk::accepts`):
     /// the provider and the session, the only one a reading then sees.
     pub trial_web: Option<(String, agents::account::WebSession)>,
@@ -103,9 +105,6 @@ struct Control {
     enabled: HashSet<String>,
     /// Sources with a turn running that was heard from in the last 300 s.
     running: HashSet<String>,
-    /// Sources with a session still in flight, however long it has been
-    /// quiet (agent-hud-native-open `LiveSession.isLive(at:)`).
-    live: HashSet<String>,
     finished: HashMap<String, i64>,
     entries: BTreeMap<&'static str, Entry>,
     /// Status pages by address.
@@ -180,6 +179,7 @@ impl AccountService {
             cancelled: Arc::new(AtomicBool::new(false)),
             copilot_consent: Arc::new(AtomicBool::new(false)),
             relay_consent: Arc::new(Mutex::new(HashSet::new())),
+            quota_levels: Arc::new(Mutex::new(HashMap::new())),
             trial_web: None,
         };
         let shared = Arc::new(Shared {
@@ -188,7 +188,6 @@ impl AccountService {
                 force: HashSet::new(),
                 enabled,
                 running: HashSet::new(),
-                live: HashSet::new(),
                 finished: HashMap::new(),
                 entries,
                 pages: HashMap::new(),

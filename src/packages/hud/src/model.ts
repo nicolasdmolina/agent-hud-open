@@ -7,13 +7,12 @@ import type {
 import { agentArtworkKey, agentVendorName } from "./agent-artwork.ts";
 import { layoutMarks, restingAgents } from "./resting-agents.ts";
 import { recentLabel, recentUsage } from "./recent-usage.ts";
-import { visibleBalances } from "./balance-rows.ts";
+import { balanceLevel, balanceText, visibleBalances } from "./balance-rows.ts";
 import { heldUsed, tightestWindow, windowReading } from "./held-reading.ts";
 import { shownRows } from "./quota-rows.ts";
 import type { GlowEffect, GlowStyle } from "./HUDGlow";
 import type { UsageStyle } from "./usage-meter/arcs";
 import {
-  moneyAmount,
   snapshotLanguage,
   quotaPercentLabel,
   type QuotaDisplay,
@@ -22,6 +21,9 @@ export { agentVendorName } from "./agent-artwork.ts";
 
 export type HUDMode = "notch" | "simple";
 export type HUDEdge = "top" | "right" | "bottom" | "left";
+/** What an auto-hidden Simple dock leaves at its edge (`scene/rest.ts`);
+ * `dock`, from an earlier build, leaves the whole dock. */
+export type RestStyle = "dock" | "logos" | "bar" | "hidden";
 export type HUDDecision = RequestDecision;
 
 /** Per-screen placement, with the same defaults and limits as ScreenPlacement.swift. */
@@ -35,6 +37,9 @@ export interface HUDUpdateNotice {
 export interface HUDConfig {
   panelLayout: PanelLayout;
   mode: HUDMode;
+  /** The glow round the notch, and round an auto-hide bar: off leaves both
+   * without one. The tray's switch hides it until the app quits. */
+  glowEnabled: boolean;
   glowStyle: GlowStyle;
   glowEffect: GlowEffect;
   breathSeconds: number;
@@ -70,7 +75,19 @@ export interface HUDConfig {
   showsNumbers: boolean;
   greyNumbers: boolean;
   greyNumberOpacity: number;
+  shortestWindowFirst: boolean;
   separatesAgents: boolean;
+  /** Whether a Simple dock hides against its edge while nothing needs it. */
+  autoHide: boolean;
+  /** What an auto-hidden dock leaves at its edge: its logos alone, a bar, or
+   * nothing the eye sees. */
+  restStyle: RestStyle;
+  /** The rest bar's length along the edge and its depth, in points. */
+  restBarLength: number;
+  restBarThickness: number;
+  /** The rest bar's colour: `auto` for the HUD's text colour in its
+   * appearance, else a hex colour. */
+  restBarColor: string;
   appearance: "dark" | "light" | "system";
   solidTransparency: number;
   hoverDelayMs: number;
@@ -119,6 +136,8 @@ export interface HUDVendor {
   working: number;
   waiting: number;
   balance: string | null;
+  /** `balance` as the Simple dock writes it beside the mark, where room is short (`moneyCompact`). */
+  balanceShort?: string | null;
   /** What an agent with no window and no balance shows instead: its last 24 hours at list prices, else their tokens (`recentLabel`). */
   usage: string | null;
   quotas: Snapshot["quotas"];
@@ -173,19 +192,15 @@ export function vendorsFromSnapshot(
       ).length,
       waiting: snapshot.approvals.filter((a) => vendorKey(a.source) === key)
         .length,
-      balance: deepseekBalances.length
-        ? deepseekBalances
-            .map((b) =>
-              moneyAmount(b.amount, b.currency, snapshotLanguage(snapshot)),
-            )
-            .join(" · ")
-        : balance
-          ? moneyAmount(
-              balance.amount,
-              balance.currency,
-              snapshotLanguage(snapshot),
-            )
-          : null,
+      balance: balanceText(
+        deepseekBalances.length ? deepseekBalances : balance ? [balance] : [],
+        snapshotLanguage(snapshot),
+      ),
+      balanceShort: balanceText(
+        deepseekBalances.length ? deepseekBalances : balance ? [balance] : [],
+        snapshotLanguage(snapshot),
+        true,
+      ),
       usage:
         quotas.length || balance
           ? null
@@ -201,16 +216,35 @@ export function vendorsFromSnapshot(
 
 /** An agent whose number and level follow the windows the panel shows: a row
  * the person hid there no longer sets them (Open #91). Its rings already draw
- * only those (`markWindows`). */
+ * only those (`markWindows`). With the shortest window first, the number
+ * follows that window instead of the tightest; the level does not. */
 function withShownWindows(
   vendor: HUDVendor,
-  layout: HUDConfig["panelLayout"],
+  config: HUDConfig,
   now: number,
 ): HUDVendor {
-  const shown = shownRows(vendor.quotas, layout);
-  return shown.length === vendor.quotas.length
+  const shown = shownRows(vendor.quotas, config.panelLayout);
+  const shortestFirst = followsShortestWindow(config);
+  return shown.length === vendor.quotas.length && !shortestFirst
     ? vendor
-    : { ...vendor, ...windowReading(shown, now) };
+    : { ...vendor, ...windowReading(shown, now, shortestFirst) };
+}
+
+/** Whether a screen's numbers follow its shortest window: only where Settings
+ * offers the switch, a Simple dock that writes numbers (HUDSection.tsx). A
+ * Notch, or a dock without numbers, keeps the tightest (screen.rs
+ * `shortest_window_first`). */
+export function followsShortestWindow(
+  config: Pick<
+    HUDConfig,
+    "mode" | "simpleStyle" | "showsNumbers" | "shortestWindowFirst"
+  >,
+): boolean {
+  return (
+    config.shortestWindowFirst &&
+    config.mode === "simple" &&
+    (config.simpleStyle === "numbers" || config.showsNumbers)
+  );
 }
 
 /** A window's short name, as Core names it (the Swift `shortName`). */
@@ -221,16 +255,16 @@ export function quotaShortName(quota: {
   return quota.shortLabel || quota.name;
 }
 
-/** The share a Simple mark's ring and number show: its tightest live window, else the one its last reading holds, drawn grey since its level is then "stale". */
+/** The share a Simple mark's ring and number show: its chosen live window — the shortest when the screen asks for it, else the tightest — else the one its last reading holds, drawn grey since its level is then "stale". */
 export function markUsed(vendor: HUDVendor): number | null {
   return vendor.used ?? vendor.heldUsed;
 }
 
-/** The number a Simple HUD writes beside a mark: its tightest window (`markUsed`), else its balance, else its last 24 hours (vendors.rs `meter_label`). */
+/** The number a Simple HUD writes beside a mark: its chosen window (`markUsed`), else its balance, else its last 24 hours (vendors.rs `meter_label`). */
 export function meterLabel(vendor: HUDVendor, display?: QuotaDisplay): string {
   const used = markUsed(vendor);
   return used == null
-    ? (vendor.balance ?? vendor.usage ?? "--")
+    ? (vendor.balanceShort ?? vendor.balance ?? vendor.usage ?? "--")
     : quotaPercentLabel(used, display);
 }
 
@@ -243,8 +277,7 @@ export function configuredVendors(
 ): HUDVendor[] {
   const now = Date.now();
   const available = vendorsFromSnapshot(snapshot, config.mode).map((vendor) => {
-    if (vendor.quotas.length)
-      return withShownWindows(vendor, config.panelLayout, now);
+    if (vendor.quotas.length) return withShownWindows(vendor, config, now);
     if (vendor.key !== "deepseek") return vendor;
     const rows = snapshot.billing.filter(
       (row) => vendorKey(row.vendor) === vendor.key,
@@ -254,28 +287,13 @@ export function configuredVendors(
     const visible = visibleBalances(rows, block);
     return {
       ...vendor,
-      balance: visible.length
-        ? visible
-            .map((b) =>
-              moneyAmount(b.amount, b.currency, snapshotLanguage(snapshot)),
-            )
-            .join(" · ")
-        : null,
+      balance: balanceText(visible, snapshotLanguage(snapshot)),
+      balanceShort: balanceText(visible, snapshotLanguage(snapshot), true),
       level: balanceLevel(visible) ?? "stale",
       usage: null,
     };
   });
   return layoutMarks(available, config.panelLayout);
-}
-
-function balanceLevel(
-  rows: Snapshot["billing"],
-): HUDVendor["level"] | undefined {
-  if (!rows.length) return undefined;
-  if (rows.some((row) => row.level === "critical")) return "critical";
-  if (rows.some((row) => row.level === "warning")) return "warning";
-  if (rows.some((row) => row.level === "normal")) return "normal";
-  return "stale";
 }
 
 export function sourcesForMark(snapshot: Snapshot, mark: string): string[] {

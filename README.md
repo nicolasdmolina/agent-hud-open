@@ -13,13 +13,13 @@
 
 <p align="center">
   <a href="#install"><img src="docs/badges/macos.svg" alt="macOS 14+" height="22"></a>
-  <a href="#built-for-every-desktop"><img src="docs/badges/windows-linux.svg" alt="Windows and Linux in preview" height="22"></a>
+  <a href="#built-for-every-desktop"><img src="docs/badges/windows-linux.svg" alt="Windows, and Linux in preview" height="22"></a>
   <a href="docs/platform-architecture.md"><img src="docs/badges/rust-tauri.svg" alt="Rust and Tauri 2" height="22"></a>
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="Apache-2.0 license" height="22"></a>
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://agenthud.app">Website</a> · <a href="https://discord.gg/cpTPDgWwXR">Discord</a> · <a href="#community">WeChat group</a> · <a href="#supported-agents">Supported agents</a> · <a href="#documentation">Documentation</a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://agenthud.app">Website</a> · <a href="https://discord.gg/cpTPDgWwXR">Discord</a> · <a href="#community">WeChat group</a> · <a href="#supported-agents">Supported agents</a> · <a href="#common-questions">Common questions</a> · <a href="#documentation">Documentation</a>
 </p>
 
 <p align="center">
@@ -57,7 +57,7 @@ The details are close at hand, and what needs your approval is answered right th
 
 - **Glow**: one colour per agent, from its most used quota: green under 70% used, yellow from 70%, red from 90%, with a warning before a quota runs out. It moves faster while an agent works.
 - **Hover**: quotas with their resets or burn rates, balances, the last 24 hours of tokens, and the sessions, those waiting for you first.
-- **Requests**: approve, deny or always allow, and answer an agent's questions, all on the HUD, the questions Claude asks in its desktop app included. Agent HUD never decides for you: a request you leave goes back to the agent after 10 minutes.
+- **Requests**: approve, deny or always allow, and answer any question an agent asks, right on the HUD, the questions Claude asks in its desktop app included. With Approve automatically on, Agent HUD allows permission requests for you.
 - **Jump back**: one click takes you to a session's thread, tab or terminal pane.
 
 **Two modes.** Each display runs one: Notch by default where there is a notch, Simple elsewhere.
@@ -107,7 +107,7 @@ You can watch who is talking to whom: the sender folds its message into a paper 
 
 - **A message, not the conversation**: only what the agent writes goes across; its session stays where it is. On one project, the project itself becomes the shared context, and the other agent reads the code for itself.
 - **Twelve agents**: Claude Code, Codex, Antigravity, DeepSeek Harness, Cursor, TRAE, WorkBuddy, ZCode, Qoder, Kimi Code, Pi and OpenCode can message each other, or start a new Claude Code, Codex, Antigravity or DeepSeek Harness session.
-- **Never in the way**: a message waits until its session is idle. Only when you ask for it can an agent steer one into a Codex session's turn in progress.
+- **Queued by default**: a message waits until its session is idle. Only when you ask for it can an agent steer one into the turn in progress of a Codex or DeepSeek Harness session.
 - **Six are limited**: Cursor, TRAE, WorkBuddy, ZCode, Qoder and Kimi Code take a message only when one of their turns ends, so an idle session gets it after you start another turn there. All but WorkBuddy also cap how many they take in a row.
 
 How to turn it on and use it: [Agents messaging each other](https://agenthud.app/docs/en/mcp/messaging/).
@@ -184,7 +184,7 @@ Agent HUD is built with Tauri 2: a Rust core, a React interface, and a thin nati
 
 - **One core.** Reading your agents' records, counting tokens and working out quotas, prices and sessions happen once, in Rust, the same way on every system. The windows only display what the core computes.
 - **Each system in its own files.** Paths, processes, credentials, hooks and windows are written once per system, so work on Windows or Linux never touches shared code.
-- **macOS today; Windows and Linux in preview.** Both build from this source, and each release carries unsigned test packages for them. The Linux build has not been tried on a real desktop yet; what is still missing is under [Coming soon](#coming-soon).
+- **macOS and Windows today; Linux in preview.** All three build from this source, and each release carries unsigned packages for Windows and Linux. The Linux build has not been tried on a real desktop yet; what is still missing is under [Coming soon](#coming-soon).
 - **iPhone and Apple Watch pair with a Mac or a Windows PC.** Agent HUD Remote syncs through iCloud, so for now it is available on macOS only; with Windows, the phone connects on the same network.
 
 ## Agent HUD Remote.
@@ -196,7 +196,7 @@ Agent HUD is built with Tauri 2: a Rust core, a React interface, and a thin nati
 When your iPhone and the release share a network, iPhone and Apple Watch show your Mac's quotas, token statistics and sessions without a subscription. Remote adds:
 
 - **Any network**: your quotas, token statistics and sessions, away from home too.
-- **Conversations**: read Claude Code, Codex, Antigravity and DeepSeek Harness sessions, and message Claude Code and Codex.
+- **Conversations**: read Claude Code, Codex, Antigravity and DeepSeek Harness sessions, and message Claude Code, Codex and Antigravity.
 - **Decisions**: allow or deny a tool call, answer a question, approve a plan.
 - **Your wrist**: an idea you say becomes a new session on your Mac, and the reply comes back to your watch.
 - **Alerts and Live Activities**: alerts on iPhone and Apple Watch, and your running sessions on the Lock Screen and in the Dynamic Island.
@@ -208,7 +208,7 @@ When your iPhone and the release share a network, iPhone and Apple Watch show yo
 | Widgets on the Home Screen, Lock Screen and StandBy | ✓ | — |
 | Several Macs | ✓ | ✓ |
 | Conversations | ★ | ★ |
-| Messages to Claude Code and Codex | ★ | ★ |
+| Messages to Claude Code, Codex and Antigravity | ★ | ★ |
 | A note that becomes a new session | ★ | ★ |
 | Tool calls, questions and plans | ★ | ★ |
 | Alerts | ★ | ★ |
@@ -220,7 +220,7 @@ When your iPhone and the release share a network, iPhone and Apple Watch show yo
 
 ## Coming soon
 
-- **Windows and Linux out of preview.** [Contributions are welcome](CONTRIBUTING.md).
+- **Linux out of preview.** [Contributions are welcome](CONTRIBUTING.md).
 - **More agents**, beyond the 27 in the table below.
 - **API keys billed by the token**: their usage, spend and balance, next to your plans' quotas.
 - **UI prompt templates.** Ready-made prompts that reshape your HUD in one go.
@@ -244,7 +244,7 @@ Install and sign in to the agents you want to follow; Agent HUD finds them by it
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Claude&nbsp;Code** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Codex** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **DeepSeek&nbsp;Harness** | ✓ | Balance | ✓ | ✓ | ✓ | ✓ |  | ✓ | ✓ |
+| **DeepSeek&nbsp;Harness** | ✓ | Balance | ✓ | ✓ | ✓ | ✓ | Window | ✓ | ✓ |
 | **Antigravity** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Cursor** | ✓ | ✓ | ✓ |  |  | ✓ | ✓ |  | Limited |
 | **Grok&nbsp;CLI** | ✓ | ✓ | ✓ |  |  | ✓ |  |  |  |
@@ -272,12 +272,12 @@ Install and sign in to the agents you want to follow; Agent HUD finds them by it
 
 **Limited** messaging means a message goes in only when one of the session's turns ends: an idle session does not get it until you start another turn there.
 
-Also: the **GLM Coding Plan**, **OpenCode Go**, **MiniMax** and **Volcengine Ark** plan quotas. Qoder includes Qoder CN and QoderWork, TRAE includes TRAE CN, and Devin includes the CLI and Devin Desktop. Codex CLI approvals need its hook trusted in Codex (the Codex app's need nothing), DeepSeek Harness approvals and questions need Agent HUD's plugin (Settings → Agent plugins), and Copilot's approvals and quota are each turned on in Settings. Qoder's, WorkBuddy's and TRAE's quotas show once you sign in to the vendor's site in Agent HUD's own window. TRAE reports no tokens, so only its sessions show, and it runs Agent HUD's hooks once you turn on its global hooks. Qoder records tokens, and so its turns, only for a model on your own key or with `QODER_EXPOSE_TOKEN_USAGE` set. A jump back to a terminal pane needs iTerm2, and Cursor opens a cloud agent's chat but only a local chat's folder. An agent marked Limited under [Agent messages](https://agenthud.app/docs/en/mcp/messaging/) takes a message only when one of its turns ends, not while idle, and cannot be started in a new session; only an interactive Qoder CLI session takes one while idle. OpenCode 2, Qoder CN and QoderWork take agent messages without sending them. Factory Droid's quota needs a Factory API key, and Devin's quotas come from its CLI's local cache. Cursor's tokens come from Cursor 3.27 or later. Grok Bot's bots run on Cursor's servers, which report each bot's daily tokens; an account merged into SuperGrok reports none, so only its sessions show. Grok Bot's weekly quota comes from the same servers when Cursor is signed in to the Bot's account, otherwise from the Bot's own cache, which it refreshes only while in use. An account merged into SuperGrok has one weekly limit for Cursor and Grok Bot, and Cursor's block shows it as Cursor does.
+Also: the **GLM Coding Plan**, **OpenCode Go**, **MiniMax** and **Volcengine Ark** plan quotas. Qoder includes Qoder CN and QoderWork, TRAE includes TRAE CN, and Devin includes the CLI and Devin Desktop. Codex CLI approvals need its hook trusted in Codex (the Codex app's need nothing), DeepSeek Harness approvals and questions need Agent HUD's plugin (Settings → Agent plugins), and Copilot's approvals and quota are each turned on in Settings. Qoder's, WorkBuddy's and TRAE's quotas show once you sign in to the vendor's site in Agent HUD's own window. TRAE reports no tokens, so only its sessions show, and it runs Agent HUD's hooks once you turn on its global hooks. Qoder records tokens, and so its turns, only for a model on your own key or with `QODER_EXPOSE_TOKEN_USAGE` set. A jump back to a terminal pane needs iTerm2, and Cursor opens a cloud agent's chat but only a local chat's folder. DeepSeek Harness's one click back brings its desktop app's window forward on macOS and Windows, not the session itself; on Windows the link already names the session, for when Harness supports it. An agent marked Limited under [Agent messages](https://agenthud.app/docs/en/mcp/messaging/) takes a message only when one of its turns ends, not while idle, and cannot be started in a new session; only an interactive Qoder CLI session takes one while idle. OpenCode 2, Qoder CN and QoderWork take agent messages without sending them. Factory Droid's quota needs a Factory API key, and Devin's quotas come from its CLI's local cache. Cursor's tokens come from Cursor 3.27 or later. Grok Bot's bots run on Cursor's servers, which report each bot's daily tokens; an account merged into SuperGrok reports none, so only its sessions show. Grok Bot's weekly quota comes from the same servers when Cursor is signed in to the Bot's account, otherwise from the Bot's own cache, which it refreshes only while in use. An account merged into SuperGrok has one weekly limit for Cursor and Grok Bot, and Cursor's block shows it as Cursor does.
 
 ## Keep your data safe.
 
 - **Read on your computer**: the records your agents already keep. Usage history stays in a local SQLite database.
-- **Read from each vendor**: quotas, balances and Grok Bot's daily tokens, with the agent's existing sign-in or configured key. No read sends a message to a model. Credentials are never stored, apart from a sign-in you make yourself on a vendor's site in Agent HUD's own window, which stays on this computer.
+- **Read from each vendor**: quotas, balances and Grok Bot's daily tokens, with the agent's existing sign-in or configured key. No read sends a message to a model. Agent HUD stores only what you give it yourself: an API key you type into it, and a sign-in you make on a vendor's site in its own window. Both stay on this computer, in files only your user account can read.
 - **Written on your computer**: hooks in your agents' own settings, to receive requests and replies, only while client hooks are on. Turning them off removes them.
 - **Uploaded**: nothing, by a build from this source.
 - **Access your data from iPhone and Apple Watch**, through the release:
@@ -327,6 +327,21 @@ Use `build:windows` or `build:linux` on those systems; each command builds only 
 The workspace layout, the MCP client configuration and the other commands are in [development](docs/development.md). Code goes where [Contributing](CONTRIBUTING.md) says: core computes, the interface displays, and each system's code stays in its own files.
 
 </details>
+
+## Common questions
+
+- **How much of my Claude Code or Codex limit is left, and when does it reset?** Every limit sits at the edge of your screen with the share used and its reset time. [Claude Code](https://agenthud.app/guides/how-to-check-claude-code-usage) · [Codex](https://agenthud.app/guides/how-to-check-codex-usage)
+- **Why did my Codex limit reset early, and can I be told when it resets?** OpenAI sometimes resets limits early. Agent HUD alerts you once a new reading confirms a reset. [Codex limit resets](https://agenthud.app/guides/codex-limit-reset)
+- **Will my limit last until it resets?** Each limit shows its burn rate and, at that pace, when it runs out. [Quota forecast](https://agenthud.app/guides/quota-windows)
+- **Can I see my usage in the Mac menu bar, or in the status line?** The menu bar item shows the highest usage as a number and lists every limit. [Menu bar and status line](https://agenthud.app/guides/claude-code-codex-usage-menu-bar)
+- **Does it show Claude Code and Codex at the MacBook notch?** Yes: a glow for your limits, and replies and requests that open out of the notch. A notch is not required. [At the notch](https://agenthud.app/guides/claude-code-codex-mac-notch)
+- **How do I get notified when Claude Code or Codex finishes a turn?** A reminder opens on the HUD with the reply. The guides also give each agent's own settings. [Claude Code](https://agenthud.app/guides/claude-code-notifications-mac) · [Codex](https://agenthud.app/guides/codex-notifications-mac)
+- **Can I approve permission requests without going back to the terminal?** Tool calls, questions and Claude Code's plans are answered on the HUD. [Approving requests](https://agenthud.app/guides/client-hooks)
+- **I run several sessions. Which one is waiting for me?** The panel lists your sessions, those waiting for you first. [Session status](https://agenthud.app/guides/checking-agent-status-on-mac)
+- **How many tokens did a session use, and what would that cost?** Statistics count tokens by session, turn and model, with a cost estimate at list price. [Tokens and cost](https://agenthud.app/guides/token-usage-and-cost)
+- **How do I reach Claude Code or Codex from my phone?** Agent HUD Remote reads sessions, sends messages and answers requests on iPhone and Apple Watch. [Agent HUD Remote](https://agenthud.app/guides/remote-sessions) · [the ways compared](https://agenthud.app/guides/claude-code-from-phone-compared) · [when the official remote fails](https://agenthud.app/guides/remote-control-not-working)
+- **Can I follow Antigravity or DeepSeek Harness from my phone?** Yes, with what each one supports spelled out. [Antigravity](https://agenthud.app/guides/antigravity-on-iphone) · [DeepSeek Harness](https://agenthud.app/guides/deepseek-harness-on-iphone)
+- **Can Claude Code and Codex hand work to each other?** Through the built-in MCP server, one agent messages another's session or starts a new one. [Claude Code and Codex together](https://agenthud.app/guides/claude-code-and-codex-together)
 
 ## Documentation
 

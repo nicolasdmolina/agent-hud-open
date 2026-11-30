@@ -6,7 +6,6 @@
 use super::super::process::StdioServer;
 use super::handoff::job_state;
 use super::*;
-use serde_json::json;
 
 impl SessionStarts {
     pub(super) fn start_claude(
@@ -75,6 +74,7 @@ impl SessionStarts {
         &self,
         folder: &Path,
         request: &StartRequest,
+        project: Option<&str>,
     ) -> Result<StartReceipt> {
         let message_id = format!("agent-hud:{}", request.request_id);
         if request.model.is_some() && !self.model_at_start(Provider::Codex) {
@@ -104,7 +104,11 @@ impl SessionStarts {
             &environment(&self.config),
             Duration::from_secs(20),
         )?;
-        let value = server.mutation("thread/start", codex::thread_start(folder, request))?;
+        let mut params = codex::thread_start(folder, request);
+        if let Some(project) = project {
+            params["projectId"] = serde_json::json!(project);
+        }
+        let value = server.mutation("thread/start", params)?;
         let id = value["thread"]["id"]
             .as_str()
             .filter(|id| valid_uuid(id))
@@ -122,8 +126,10 @@ impl SessionStarts {
             .take(40)
             .collect::<String>();
         let result = (|| {
-            server.mutation("thread/name/set", json!({"threadId":id,"name":title}))?;
-            server.end();
+            codex::persist_started_thread(&id, &title, &value, |method, params| {
+                server.mutation(method, params)
+            })?;
+            server.finish();
             codex::queue_created(
                 &self
                     .config
@@ -245,6 +251,14 @@ impl SessionStarts {
             _ => false,
         }
     }
+    /// Whether this start route lets a caller choose independent effort.
+    pub fn effort_at_start(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::DeepSeek => true,
+            Provider::Codex => self.model_at_start(provider),
+            _ => false,
+        }
+    }
     /// The models `provider` offers now, asked of the client itself: Codex's
     /// app-server, Antigravity's language server, Harness's plugin; Claude
     /// Code has no list to ask, so its aliases.
@@ -262,6 +276,10 @@ impl SessionStarts {
                     )
                 })?
                 .models(SystemTime::now()),
+            Provider::Pi | Provider::OpenCode => Err(Failure::Unsupported(format!(
+                "A new {} session starts in the model the client chooses itself",
+                provider.as_str()
+            ))),
             _ => Err(Failure::Unsupported(format!(
                 "Agent HUD does not start {} sessions",
                 provider.as_str()

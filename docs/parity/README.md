@@ -58,9 +58,9 @@ Open is the floor, not the ceiling. Next must not do worse than Open; where it c
 | [c06](c06-notch-surface.md) | Island, hover panel, Simple mode, HUD windows | 120 | 40 | 6 | 1 | 18 | 11 | 41 | 3 |
 | [c07](c07-glow-alerts-theme.md) | Glow, alerts, permission cards, theme | 122 | 38 | 6 | 5 | 24 | 6 | 39 | 4 |
 | [c08](c08-bots.md) | Bots and Clawd | 58 | 35 | 1 | 2 | 1 | 1 | 15 | 3 |
-| [c09](c09-app-settings.md) | App lifecycle, Settings, menu bar | 97 | 25 | 9 | 10 | 6 | 9 | 33 | 5 |
+| [c09](c09-app-settings.md) | App lifecycle, Settings, menu bar | 97 | 25 | 9 | 10 | 7 | 8 | 33 | 5 |
 | [c10](c10-statistics-debug.md) | Statistics, sessions window, debug, recording | 102 | 14 | 2 | 9 | 13 | 8 | 54 | 2 |
-| **Total** | | **1,233** | **407** | **60** | **56** | **176** | **87** | **401** | **46** |
+| **Total** | | **1,233** | **407** | **60** | **56** | **177** | **86** | **401** | **46** |
 
 `pnpm run parity:ledger` recounts this table from the rows; `pnpm run check` fails when it is stale.
 

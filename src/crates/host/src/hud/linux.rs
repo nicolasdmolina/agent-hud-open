@@ -24,6 +24,12 @@ pub(super) use pointer::{global_pointer, left_mouse_down, pointer_keys};
 
 pub(super) const GLOBAL_POINTS: bool = false;
 pub(super) const COORDINATE_SPACE: &str = "monitor-scaled-physical-top-left";
+/// The window keeps its whole canvas. A layer surface covers its output
+/// anyway, and an X11 HUD window cannot be resized: GTK gives one that is not
+/// resizable a fixed size (minimum and maximum the same in its size hints),
+/// so a shallower frame only moved it. Hanging from the right or bottom edge
+/// it then lay partly off the screen with the HUD out of sight, since 0.6.5.
+pub(super) const WINDOW_FOLLOWS_DEPTH: bool = false;
 
 /// Whether the compositor offers layer-shell; learned on the GTK thread when
 /// the first HUD is placed.
@@ -54,6 +60,14 @@ fn surface(label: &str) -> Option<(Point, f64)> {
         .copied()
 }
 
+/// A layer surface covers its whole output above every panel. An X11 window
+/// manager keeps an ordinary window out of its panels' reserved space: XFCE
+/// moved a full-height HUD 27 px down below its top panel, which put a bottom
+/// HUD below the screen. There the HUD rests inside the work area.
+pub(super) fn dock_in_work_area() -> bool {
+    !layer_shell()
+}
+
 pub(super) fn native_drag() -> bool {
     layer_shell()
 }
@@ -62,6 +76,12 @@ pub(super) fn native_drag() -> bool {
 /// changes it.
 pub(super) fn fixed_canvas() -> bool {
     wayland_session() && LAYER_SHELL.load(Ordering::Acquire) == AVAILABLE
+}
+
+/// An X11 window manager may finish placement after the initial readback.
+/// Unlike a layer surface, this full-canvas window has a live global origin.
+pub(super) fn live_pointer_origin() -> bool {
+    !layer_shell()
 }
 
 pub(super) fn edge_hud_unsupported() -> Option<&'static str> {

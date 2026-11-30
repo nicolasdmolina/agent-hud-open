@@ -11,6 +11,7 @@ mod probes_round2;
 mod relaunch;
 mod saved;
 mod third_wait;
+mod turn_outcomes;
 
 const T: i64 = 1_800_000_000_000;
 const DAY: i64 = 86_400_000;
