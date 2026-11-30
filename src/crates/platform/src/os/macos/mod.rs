@@ -1,6 +1,7 @@
+pub(crate) use super::unix::folders::{is_reparse_point, link_folder, other_volume};
 pub(crate) use super::unix::{
-    environment_value, hook_configuration, hook_text, is_shell, owned_by_user, owner_only,
-    private_append, private_directory, private_file, read_stdin, user_transcript,
+    engine_command, environment_value, hook_configuration, hook_text, is_shell, owned_by_user,
+    owner_only, private_append, private_directory, private_file, read_stdin, user_transcript,
 };
 use super::{joined_path, path_entries, Environment, ProcessInfo};
 use std::{
@@ -13,10 +14,10 @@ mod launch_services;
 mod legacy_history;
 mod process;
 mod secrets;
-pub(crate) use app_cookies::{app_cookie, unseal_safe_storage};
+pub(crate) use app_cookies::{app_cookie, app_secret, unseal_safe_storage};
 pub(crate) use apps::{activate_app, app_running, launch_app, ACTIVATES_APPS};
 pub use launch_services::registered_applications;
-pub(crate) use launch_services::{registered_bundle, registered_url};
+pub(crate) use launch_services::{default_browser, registered_bundle, registered_url};
 pub(crate) use process::{
     app_ancestors, codex_cli_on_port, parent_processes, process_runs, process_start, terminal_io,
 };
@@ -51,6 +52,18 @@ pub(crate) fn data_parent(home: &Path) -> PathBuf {
     home.join("Library/Application Support")
 }
 pub(crate) const DATA_FOLDER: &str = crate::data_folder::MAC;
+/// No earlier data folder elsewhere to move here.
+pub(crate) fn legacy_data_parent(_home: &Path) -> Option<PathBuf> {
+    None
+}
+/// The folder of the lock every copy that owns client hooks takes: the
+/// fork's own, never the official app's `app.agenthud` (FORK.md).
+pub(crate) fn shared_lock_folder(home: &Path) -> PathBuf {
+    caches_dir(home).join(DATA_FOLDER)
+}
+pub(crate) fn legacy_lock_folder(_home: &Path) -> Option<PathBuf> {
+    None
+}
 pub(crate) fn caches_dir(home: &Path) -> PathBuf {
     home.join("Library/Caches")
 }
@@ -148,6 +161,19 @@ pub(crate) fn engine_candidates(home: &Path, env: &Environment, name: &str) -> V
         ));
     }
     paths.extend(path_entries(env).into_iter().map(|dir| dir.join(name)));
+    if name == "opencode" {
+        // OpenCode's install script's folder, then the copy of the command
+        // line its desktop app carries: `Resources/opencode-cli` in the
+        // Electron app, `MacOS/opencode-cli` in the earlier Tauri one.
+        paths.push(home.join(".opencode/bin/opencode"));
+        for root in [PathBuf::from("/Applications"), home.join("Applications")] {
+            for app in ["OpenCode.app", "OpenCode Beta.app"] {
+                let app = root.join(app).join("Contents");
+                paths.push(app.join("Resources/opencode-cli"));
+                paths.push(app.join("MacOS/opencode-cli"));
+            }
+        }
+    }
     if matches!(name, "agy" | "antigravity") {
         paths.push(home.join(".antigravity/antigravity/bin").join(name));
         let bundled = |app: PathBuf| {
@@ -155,17 +181,21 @@ pub(crate) fn engine_candidates(home: &Path, env: &Environment, name: &str) -> V
                 "Contents/Resources/app/bin/agy",
                 "Contents/Resources/app/bin/antigravity",
                 "Contents/Resources/bin/agy",
+                // Gemini.app (Antigravity 2.0 Desktop) keeps its own copy here.
+                "Contents/Helpers/agy",
             ]
             .map(|tail| app.join(tail))
         };
         for root in [PathBuf::from("/Applications"), home.join("Applications")] {
-            for app in ["Antigravity.app", "Antigravity IDE.app"] {
+            for app in ["Antigravity.app", "Antigravity IDE.app", "Gemini.app"] {
                 paths.extend(bundled(root.join(app)));
             }
         }
         if !paths.iter().any(|path| super::unix::executable(path)) {
-            for app in registered_applications("com.google.antigravity") {
-                paths.extend(bundled(app));
+            for id in ["com.google.antigravity", "com.google.GeminiMacOS"] {
+                for app in registered_applications(id) {
+                    paths.extend(bundled(app));
+                }
             }
         }
     }

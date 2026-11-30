@@ -2,7 +2,7 @@ use super::*;
 use crate::account::fake::FakeHost;
 use crate::account::{Answer, HttpFailure, WebSession};
 use rusqlite::Connection;
-use serde_json::json;
+use serde_json::{json, Value};
 
 const OPENAPI_GLOBAL: &str = "https://openapi.qoder.sh/sash/api/v2/me/usage";
 const OPENAPI_CN: &str = "https://openapi.qoder.com.cn/sash/api/v2/me/usage";
@@ -211,4 +211,109 @@ fn web_sign_in_fallback_and_legacy_qoder_cn_session_still_work() {
     let c = read_qoder_cn(&host).unwrap();
     assert_eq!(c.quotas[0]["vendor"], "qoder-cn");
     assert_eq!(c.quotas[0]["usedPercent"], 10.0);
+}
+
+#[test]
+fn teams_organization_credits_are_independent_of_personal_credits() {
+    let web = FakeHost::new(&home());
+    let mut web = web.answer(
+        WEB_GLOBAL_CREDITS,
+        Ok(json!({
+            "data": {
+                "qoderUsage": {
+                    "planTierName": "Teams",
+                    "userQuota": {"used": 0, "total": 0},
+                    "orgResourcePackage": {"used": 0, "cap": 3000, "available": true}
+                }
+            }
+        })),
+    );
+    web.web_sessions.insert(
+        "qoder|qoder.com".into(),
+        WebSession {
+            host: "qoder.com".into(),
+            cookie: "fixture".into(),
+            user_agent: crate::account::WEB_USER_AGENT.into(),
+        },
+    );
+    let reading = read_qoder(&web).unwrap();
+    assert_eq!(reading.notice, None);
+    assert_eq!(reading.quotas.len(), 1);
+    let quota = &reading.quotas[0];
+    assert!(quota["id"].as_str().unwrap().ends_with(":org-credits"));
+    assert_eq!(quota["usedPercent"], 0.0);
+    assert_eq!(
+        quota["nativeUsage"],
+        json!({"used":0.0,"capacity":3000.0,"unit":"credits"})
+    );
+    assert_eq!(reading.account.unwrap()["plan"], "Teams");
+
+    let summary = parse(&json!({
+        "userQuota": {"used": 20, "total": 100},
+        "org_resource_package": {"used_value": 600, "cap": 3000}
+    }))
+    .unwrap();
+    let reading = finish_reading(
+        &SPEC_QODER,
+        "fixture",
+        "Teams",
+        &None,
+        None,
+        "local",
+        summary,
+    );
+    assert_eq!(reading.quotas.len(), 2);
+    assert_eq!(reading.quotas[0]["nativeUsage"]["capacity"], 100.0);
+    assert_eq!(reading.quotas[1]["nativeUsage"]["capacity"], 3000.0);
+    assert_eq!(reading.quotas[1]["usedPercent"], 20.0);
+}
+
+fn teams_reading(personal: Value, package: Value) -> Reading {
+    let summary = parse(&json!({
+        "qoderUsage": {"userQuota": personal, "orgResourcePackage": package},
+        "orgResourcePackage": {"used": 600, "cap": 3000}
+    }))
+    .unwrap();
+    finish_reading(
+        &SPEC_QODER,
+        "fixture",
+        "Teams",
+        &None,
+        None,
+        "local",
+        summary,
+    )
+}
+
+#[test]
+fn organization_credits_use_exact_counts_when_percentage_is_a_fraction() {
+    let reading = teams_reading(
+        json!({"used": 0, "total": 0}),
+        json!({"used": 275, "cap": 10000, "percentage": 0.03, "available": true}),
+    );
+    assert_eq!(reading.quotas.len(), 1);
+    assert_eq!(reading.quotas[0]["id"], "fixture:org-credits");
+    assert_eq!(reading.quotas[0]["usedPercent"], 2.75);
+}
+
+#[test]
+fn unavailable_organization_credits_are_noted_when_nothing_else_shows() {
+    let reading = teams_reading(json!({"used": 0, "total": 0}), json!({"available": false}));
+    assert_eq!(
+        reading.notice,
+        Some(tr!("Organization credits are unavailable."))
+    );
+    assert!(reading.quotas.is_empty());
+}
+
+#[test]
+fn unavailable_organization_credits_keep_personal_credits_without_a_notice() {
+    let reading = teams_reading(
+        json!({"used": 20, "total": 100}),
+        json!({"used": 600, "cap": 3000, "available": false}),
+    );
+    assert_eq!(reading.notice, None);
+    assert_eq!(reading.quotas.len(), 1);
+    assert_eq!(reading.quotas[0]["id"], "fixture:credits");
+    assert_eq!(reading.quotas[0]["usedPercent"], 20.0);
 }

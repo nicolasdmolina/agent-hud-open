@@ -25,6 +25,20 @@ pub(crate) const OPERATIONS: &[Operation] = &[
     Operation::Interrupt,
 ];
 
+/// Whether the desktop app's owner socket or the shared CLI daemon answers a
+/// connection, closed at once. A socket file left behind by an app that no
+/// longer listens on it refuses the connection (#178).
+pub(super) fn steer_owner(data: &Path) -> bool {
+    use crate::clients::codex::desktop_io::{endpoint, LocalSocket};
+    let quick = Duration::from_millis(300);
+    LocalSocket::connect(&endpoint(data), quick).is_ok()
+        || LocalSocket::connect(
+            &data.join("app-server-control/app-server-control.sock"),
+            quick,
+        )
+        .is_ok()
+}
+
 pub(super) fn deliver(
     data: &Path,
     target: &SessionTarget,
@@ -44,10 +58,21 @@ pub(super) fn deliver(
     }
     // Only a proven absence before mutation permits another route. A timeout,
     // malformed owner reply, or uncertain acceptance must never fall through.
-    if let Some(receipt) = desktop(data, target, request, thread, timeout)? {
-        return Ok(receipt);
+    let direct = desktop(data, target, request, thread, timeout).and_then(|receipt| {
+        if let Some(receipt) = receipt {
+            Ok(receipt)
+        } else {
+            tui::cli(data, target, request, thread, timeout)
+        }
+    });
+    match direct {
+        Err(Failure::Unavailable(_))
+            if matches!(request.operation, Operation::Automatic | Operation::Start) =>
+        {
+            enqueue(data, target, request, thread, timeout, queue)
+        }
+        result => result,
     }
-    tui::cli(data, target, request, thread, timeout)
 }
 /// Codex's queue takes the input without loading the thread: whichever app
 /// has the thread open sends it as a new turn once the thread is idle, after
@@ -77,7 +102,7 @@ fn enqueue(
             let mut server =
                 process::StdioServer::open(&route.executable, data, &route.environment, timeout)?;
             let value = server.mutation("thread/queue/add", params)?;
-            server.end();
+            server.finish();
             accepted(value)?;
         }
         Err(Failure::Unavailable(_)) => {
@@ -88,21 +113,10 @@ fn enqueue(
         Err(error) => return Err(error),
     }
     let mut receipt = base_receipt(target, request, DeliveryState::Queued, None, None);
-    if !super::thread_open(data, thread) {
-        use process::ProcessRunner;
-        receipt.reason = Some(
-            match queue.filter(|route| super::desktop_installed(&route.applications)) {
-                Some(_) => match process::NativeProcessRunner
-                    .open(&format!("codex://threads/wake/{thread}"))
-                {
-                    Ok(()) => "Woke the thread in the Codex app",
-                    Err(_) => "Queued; the Codex app did not open the thread",
-                },
-                None => "Queued until Codex opens the thread",
-            }
-            .into(),
-        );
-    }
+    let applications = queue
+        .map(|route| route.applications.as_slice())
+        .unwrap_or(&[]);
+    receipt.reason = super::queued_reason(data, thread, applications);
     Ok(receipt)
 }
 
@@ -143,6 +157,9 @@ fn create_cli(
     if let Some(model) = &request.model {
         turn["model"] = json!(model);
     }
+    if let Some(effort) = &request.reasoning_effort {
+        turn["effort"] = json!(effort);
+    }
     let first = connection.request("turn/start", turn, true);
     // Creating again would duplicate the session even when its first turn failed.
     let reason = match first {
@@ -163,7 +180,12 @@ fn create_cli(
         request_id: request.request_id.clone(),
         session_id: Some(session),
         thread_id: Some(thread),
-        state: "started".into(),
+        state: if request.reasoning_effort.is_some() && reason.is_some() {
+            "uncertain"
+        } else {
+            "started"
+        }
+        .into(),
         reason,
         job_id: None,
         handoff_pending: false,

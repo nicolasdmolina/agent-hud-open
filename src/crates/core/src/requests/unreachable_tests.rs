@@ -28,7 +28,7 @@ fn dismissed(requests: &Requests, id: &str, now: i64) -> bool {
     // A dismissed request is not registered again. Where this registers
     // one to find out, it takes it away again.
     let registered = requests
-        .register_native(id.into(), question(), now)
+        .register_native_held(id.into(), question(), now)
         .is_some();
     if registered {
         requests.cancel(id);
@@ -42,7 +42,7 @@ fn dismissed(requests: &Requests, id: &str, now: i64) -> bool {
 fn a_request_marked_unreachable_takes_no_decision_and_stays_as_it_was() {
     let requests = Requests::default();
     let ticket = requests
-        .register_native("native:1".into(), question(), 1_000)
+        .register_native_held("native:1".into(), question(), 1_000)
         .unwrap();
     requests.refresh_native("native:1", marked());
     let before = (requests.views(2_000), requests.revision());
@@ -80,7 +80,7 @@ fn a_request_marked_unreachable_takes_no_decision_and_stays_as_it_was() {
 fn a_marked_request_can_still_be_left_alone() {
     let requests = Requests::default();
     let ticket = requests
-        .register_native("native:1".into(), marked(), 1_000)
+        .register_native_held("native:1".into(), marked(), 1_000)
         .unwrap();
     requests
         .answer("native:1", &json!({"kind": "leave"}), 2_000)
@@ -101,7 +101,7 @@ fn a_marked_request_can_still_be_left_alone() {
 fn a_mark_changes_a_request_in_place_and_moves_no_deadline() {
     let requests = Requests::default();
     requests
-        .register_native("native:1".into(), question(), 1_000)
+        .register_native_held("native:1".into(), question(), 1_000)
         .unwrap();
     let before = requests.views(1_500);
     requests.refresh_native("native:1", marked());
@@ -124,10 +124,10 @@ fn a_mark_changes_a_request_in_place_and_moves_no_deadline() {
 fn a_put_back_restores_the_request_as_it_was() {
     let requests = Requests::default();
     let first = requests
-        .register_native("native:1".into(), question(), 1_000)
+        .register_native_held("native:1".into(), question(), 1_000)
         .unwrap();
     requests
-        .register_native("native:2".into(), question(), 2_000)
+        .register_native_held("native:2".into(), question(), 2_000)
         .unwrap();
     requests.answer("native:1", &pick(), 3_000).unwrap();
     assert_eq!(first.response.recv().unwrap(), Some(pick()));
@@ -147,7 +147,7 @@ fn a_put_back_restores_the_request_as_it_was() {
     assert_eq!(requests.waiting_at("client", "s"), Some(1_000));
     // Not dismissed: it is there, and it is not there twice.
     assert!(requests
-        .register_native("native:1".into(), question(), 60_000)
+        .register_native_held("native:1".into(), question(), 60_000)
         .is_none());
     assert_eq!(requests.views(60_000).len(), 2);
     // Marked, it takes no answer; unmarked, the new ticket hears it.
@@ -204,7 +204,7 @@ fn a_put_back_is_refused_for_a_request_that_was_withdrawn() {
     for (what, end, stays_dismissed) in endings {
         let requests = Requests::default();
         let ticket = requests
-            .register_native("native:1".into(), question(), 1_000)
+            .register_native_held("native:1".into(), question(), 1_000)
             .unwrap();
         requests.answer("native:1", &pick(), 2_000).unwrap();
         let now = end(&requests);
@@ -227,7 +227,7 @@ fn a_put_back_is_refused_for_a_request_that_was_withdrawn() {
     // One moment before its hold runs out, it does come back.
     let requests = Requests::default();
     let ticket = requests
-        .register_native("native:1".into(), question(), 1_000)
+        .register_native_held("native:1".into(), question(), 1_000)
         .unwrap();
     requests.answer("native:1", &pick(), 2_000).unwrap();
     let last = 1_000 + HOLD - 1;
@@ -249,7 +249,7 @@ fn a_put_back_is_refused_for_a_request_that_was_withdrawn() {
 fn a_put_back_never_reverses_a_later_decision() {
     let requests = Requests::default();
     let first = requests
-        .register_native("native:1".into(), question(), 1_000)
+        .register_native_held("native:1".into(), question(), 1_000)
         .unwrap();
     requests.answer("native:1", &pick(), 2_000).unwrap();
     let second = requests
@@ -275,7 +275,7 @@ fn a_put_back_never_reverses_a_later_decision() {
         .unwrap();
     requests.settle_native("native:1");
     let third = requests
-        .register_native("native:1".into(), question(), 7_000)
+        .register_native_held("native:1".into(), question(), 7_000)
         .unwrap();
     assert!(requests
         .put_back("native:1", second.wait, marked(), 7_500)
@@ -312,7 +312,7 @@ fn a_hook_request_is_never_put_back() {
 fn a_decision_taken_before_its_request_was_marked_is_not_current() {
     let requests = Requests::default();
     let ticket = requests
-        .register_native("native:1".into(), question(), 1_000)
+        .register_native_held("native:1".into(), question(), 1_000)
         .unwrap();
     assert!(!requests.current("native:1", ticket.wait), "none taken yet");
     requests.answer("native:1", &pick(), 2_000).unwrap();
@@ -369,7 +369,7 @@ fn closing_a_request_takes_back_the_decision_that_was_taken_for_it() {
     // A request that waits: it goes, nothing was taken, and it is not
     // dismissed.
     let waits = requests
-        .register_native("native:1".into(), question(), 1_000)
+        .register_native_held("native:1".into(), question(), 1_000)
         .unwrap();
     assert_eq!(requests.close_native("native:1"), None);
     assert_eq!(waits.response.recv().unwrap(), None);
@@ -378,7 +378,7 @@ fn closing_a_request_takes_back_the_decision_that_was_taken_for_it() {
 
     // A request whose decision was taken and handed over.
     let ticket = requests
-        .register_native("native:1".into(), question(), 2_000)
+        .register_native_held("native:1".into(), question(), 2_000)
         .unwrap();
     requests.answer("native:1", &pick(), 2_500).unwrap();
     assert_eq!(requests.close_native("native:1"), Some(ticket.wait));
@@ -395,7 +395,7 @@ fn closing_a_request_takes_back_the_decision_that_was_taken_for_it() {
     // One whose request was given back is not told of, and the request
     // that waits again goes like any other.
     let ticket = requests
-        .register_native("native:1".into(), question(), 3_000)
+        .register_native_held("native:1".into(), question(), 3_000)
         .unwrap();
     requests.answer("native:1", &pick(), 3_100).unwrap();
     let back = requests
@@ -405,7 +405,7 @@ fn closing_a_request_takes_back_the_decision_that_was_taken_for_it() {
     assert_eq!(back.response.recv().unwrap(), None);
     // Left alone, nothing was to be sent: nothing is taken back.
     let _left = requests
-        .register_native("native:1".into(), question(), 4_000)
+        .register_native_held("native:1".into(), question(), 4_000)
         .unwrap();
     let leave = json!({"kind": "leave"});
     requests.answer("native:1", &leave, 4_100).unwrap();

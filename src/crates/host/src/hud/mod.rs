@@ -26,9 +26,14 @@ mod worker;
 // The native HUD host. macos.rs, windows.rs and linux.rs each provide the same
 // items, and the rest of this folder never branches on the operating system:
 //   GLOBAL_POINTS, COORDINATE_SPACE      how the pointer and geometry are expressed
+//   dock_in_work_area                    whether an edge HUD keeps clear of the
+//                                          system's own bars (the work area)
+//   WINDOW_FOLLOWS_DEPTH                 whether the window shrinks to the depth the
+//                                          page asks for, or keeps its whole canvas
 //   native_drag                          whether an edge drag can follow the button
 //   fixed_canvas                         whether the canvas stays put while a drag
 //                                          previews another edge or offset
+//   live_pointer_origin                  whether hit tests read the window's live origin
 //   panel_builder, place, shown          create, position and show a HUD window
 //   measure_screens, screen              display identity, notch and menu bar
 //   TextFocusOrigin, begin_text_focus,   the explicit keyboard-focus lease

@@ -22,6 +22,8 @@ mod unix;
 #[cfg(target_os = "macos")]
 pub use target::registered_applications;
 pub(crate) use target::*;
+#[cfg(target_os = "windows")]
+pub(crate) use target::{bring_window_forward, is_main_window};
 
 /// A folder that only passes short-lived words between the app and a
 /// client's plugin or hooks. One another account made, as an elevated run or
@@ -275,6 +277,7 @@ mod tests {
             ("zcode", ".zcode/cli/db"),
             ("codebuddy", ".codebuddy/projects"),
             ("workbuddy", ".workbuddy/projects"),
+            ("workbuddy", ".workbuddy-ai/projects"),
             ("qwen", ".qwen/projects"),
             ("opencode", ".local/share/opencode"),
             ("opencode", ".local/share/opencode/storage/message"),
@@ -283,6 +286,7 @@ mod tests {
             ("pi", ".pi/agent/sessions"),
             ("qoder", ".qoder/projects"),
             ("qoder", "<app>/Qoder/SharedClientCache/cli/projects"),
+            ("qoder", ".qoder/logs/sessions"),
             ("qoder-cn", ".qoder-cn/projects"),
             (
                 "qoder-cn",
@@ -340,6 +344,18 @@ mod tests {
             home.join(".local/share/goose/sessions")
         };
         assert_eq!(goose, [expected]);
+    }
+
+    #[test]
+    fn capabilities_reports_antigravity_local_service_available() {
+        let label = capabilities()["antigravityLocalService"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            matches!(label.as_str(), "live-verified" | "unverified"),
+            "unexpected antigravityLocalService label: {label}"
+        );
     }
 }
 

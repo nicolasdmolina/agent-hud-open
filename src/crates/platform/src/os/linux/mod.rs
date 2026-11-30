@@ -1,6 +1,7 @@
+pub(crate) use super::unix::folders::{is_reparse_point, link_folder, other_volume};
 pub(crate) use super::unix::{
-    environment_value, hook_configuration, hook_text, is_shell, owned_by_user, owner_only,
-    private_append, private_directory, private_file, read_stdin, user_transcript,
+    engine_command, environment_value, hook_configuration, hook_text, is_shell, owned_by_user,
+    owner_only, private_append, private_directory, private_file, read_stdin, user_transcript,
 };
 use super::{config_home, data_home, joined_path, path_entries, Environment, ProcessInfo};
 use std::{
@@ -18,7 +19,7 @@ pub(crate) use process::{
 pub(crate) fn app_ancestors(_pid: u32) -> Vec<u32> {
     Vec::new()
 }
-pub(crate) use secrets::{app_cookie, stored_secret, unseal_safe_storage};
+pub(crate) use secrets::{app_cookie, app_secret, stored_secret, unseal_safe_storage};
 pub(crate) const READS_PROCESS_ENVIRONMENT: bool = false;
 /// Claude has no desktop app on this host to take a background job in.
 pub(crate) const MOVES_CLAUDE_JOBS: bool = false;
@@ -59,6 +60,18 @@ pub(crate) fn data_parent(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".local/share"))
 }
 pub(crate) const DATA_FOLDER: &str = crate::data_folder::LINUX;
+/// No earlier data folder elsewhere to move here.
+pub(crate) fn legacy_data_parent(_home: &Path) -> Option<PathBuf> {
+    None
+}
+/// The folder of the lock every copy that owns client hooks takes: the
+/// fork's own, never the official app's `app.agenthud` (FORK.md).
+pub(crate) fn shared_lock_folder(home: &Path) -> PathBuf {
+    caches_dir(home).join(DATA_FOLDER)
+}
+pub(crate) fn legacy_lock_folder(_home: &Path) -> Option<PathBuf> {
+    None
+}
 pub(crate) fn caches_dir(home: &Path) -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -135,6 +148,10 @@ pub(crate) fn engine_candidates(home: &Path, env: &Environment, name: &str) -> V
         ));
     }
     paths.extend(path_entries(env).into_iter().map(|dir| dir.join(name)));
+    if name == "opencode" {
+        // OpenCode's install script's folder.
+        paths.push(home.join(".opencode/bin/opencode"));
+    }
     paths
 }
 pub(crate) fn engine_path(home: &Path, env: &Environment) -> String {
@@ -192,6 +209,11 @@ pub(crate) fn open_folder_in_app(_bundle_id: &str, _folder: &std::path::Path) ->
 /// Not implemented on this host: nothing opens a link in a named app here.
 pub(crate) fn open_url_in_app(_bundle_id: &str, _url: &str) -> bool {
     false
+}
+
+/// Not implemented on this host: links open in the system's browser.
+pub(crate) fn default_browser() -> Option<String> {
+    None
 }
 
 pub(crate) fn open_session_url(url: &str) -> Result<(), String> {

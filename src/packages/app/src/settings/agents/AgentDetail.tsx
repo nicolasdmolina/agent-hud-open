@@ -17,6 +17,7 @@ import { LinkButton, ToggleRow } from "../SettingsControls";
 import { Notice, Page, Section } from "../SettingsPrimitives";
 import type { Translate } from "@agent-hud/ui/format";
 import { AgentAccounts } from "./AgentAccounts";
+import { AgentWebSignIn } from "./AgentWebSignIn";
 import { ClientAccounts } from "./ClientSections";
 import { ClientFeatures } from "./ClientFeatures";
 import { useClientInstalls } from "./ClientInstalls";
@@ -131,7 +132,14 @@ export function AgentDetail({
           {error}
         </Notice>
       )}
-      {client.enabled && step?.waiting && <Notice>{step.text}</Notice>}
+      {client.enabled && step?.waiting && (
+        <Notice>
+          {step.text}{" "}
+          {t("Waiting for review: {{hooks}}.", {
+            hooks: step.hooks.join(", "),
+          })}
+        </Notice>
+      )}
       <Section footer={footer}>
         <ToggleRow
           title={t("Enabled")}
@@ -158,12 +166,23 @@ export function AgentDetail({
       {/* Agent HUD Fork (ticket 38): the machines its channel follows. */}
       <MachinesSection t={t} snapshot={snapshot} source={source} />
       {openGroup ? (
-        <ClientAccounts
-          t={t}
-          snapshot={snapshot}
-          client={client}
-          openGroup={openGroup}
-        />
+        <>
+          {/* A web sign-in for the quota stays here too, where the notice
+           * asking for it shows, not only on the vendor's page. */}
+          <AgentWebSignIn
+            t={t}
+            source={source}
+            action={action}
+            perform={perform}
+            pending={pending}
+          />
+          <ClientAccounts
+            t={t}
+            snapshot={snapshot}
+            client={client}
+            openGroup={openGroup}
+          />
+        </>
       ) : (
         <AgentAccounts
           t={t}

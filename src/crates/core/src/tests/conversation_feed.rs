@@ -384,3 +384,133 @@ fn a_codex_turn_takes_the_prompt_that_follows_its_start() {
         "the prompt is the turn's, not an item; a steer is the user's words"
     );
 }
+
+#[test]
+fn a_command_and_an_edit_carry_their_actions_and_a_later_read_their_results() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(".claude/projects/p");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join(format!("{ID}.jsonl"));
+    let t = Utc::now().timestamp_millis() - 600_000;
+    write(
+        &path,
+        &[
+            prompt(t, "prompt-1", "Fix the build"),
+            said(
+                t + 1_000,
+                json!([{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"cargo build"}}]),
+                Some("tool_use"),
+            ),
+            said(
+                t + 1_500,
+                json!([{"type":"tool_use","id":"tu2","name":"Read","input":{"file_path":"/p/a.rs"}}]),
+                Some("tool_use"),
+            ),
+            result(t + 1_600, "tu2"),
+        ],
+        false,
+    );
+    let store = Arc::new(Store::default());
+    let mut core = fixture(home.path());
+    core.set_conversation_sink(Some(store.clone()));
+    core.request("snapshot", json!({})).unwrap();
+    let details = |facts: &[Fact]| {
+        facts
+            .iter()
+            .filter_map(|fact| match fact {
+                Fact::Item(item) if item.kind == Kind::Tool => Some((
+                    item.text.clone(),
+                    item.detail
+                        .as_deref()
+                        .map(|detail| serde_json::from_str::<Value>(detail).unwrap()),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        details(&store.take()),
+        vec![
+            (
+                "Bash".to_owned(),
+                Some(json!({"call":"tu1","actions":[{"command":"cargo build"}]}))
+            ),
+            // A tool of no kind keeps its name alone, and its result nothing.
+            ("Read".to_owned(), None),
+        ]
+    );
+
+    // The command's result comes in a later read, and is still its own.
+    let failed = json!({"type":"user","sessionId":ID,"timestamp":iso(t + 4_000),"uuid":"r1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","is_error":true,"content":"error[E0425]: cannot find value"}]}});
+    write(&path, &[failed], true);
+    core.request("snapshot", json!({})).unwrap();
+    assert_eq!(
+        details(&store.take()),
+        vec![(
+            String::new(),
+            Some(
+                json!({"result":{"call":"tu1","failed":true,"output":"error[E0425]: cannot find value"}})
+            )
+        )]
+    );
+}
+
+/// Antigravity writes a step's time as `created_at`. A turn read from its log,
+/// on the first read or a later one, starts when its prompt was written, so a
+/// reader can show it before any reply.
+#[test]
+fn an_antigravity_turn_starts_when_its_prompt_was_written() {
+    let id = "47a5948f-28f7-47b6-a90c-9ffbe58368c8";
+    let t = Utc::now().timestamp_millis() / 1_000 * 1_000 - 600_000;
+    let step = |index: u64, at: i64, kind: &str, extra: Value| {
+        let mut row = json!({"step_index":index,"source":"MODEL","type":kind,"status":"DONE","created_at":chrono::DateTime::<Utc>::from_timestamp_millis(at).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string()});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let rows = [
+        step(
+            0,
+            t,
+            "USER_INPUT",
+            json!({"source":"USER_EXPLICIT","content":"<USER_REQUEST>\nTidy up\n</USER_REQUEST>"}),
+        ),
+        step(
+            1,
+            t + 1_000,
+            "PLANNER_RESPONSE",
+            json!({"thinking":"Looking around"}),
+        ),
+    ];
+    let starts = |facts: &[Fact]| {
+        facts.iter().find_map(|fact| match fact {
+            Fact::TurnStarted { turn, at_ms, .. } if turn == "step-0" => Some(*at_ms),
+            _ => None,
+        })
+    };
+    for first_seen_by_the_store in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(format!(
+            ".gemini/antigravity/brain/{id}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        write(&dir.join("transcript.jsonl"), &rows, false);
+        let brain = vec![(home.path().join(".gemini/antigravity/brain"), "antigravity")];
+        if first_seen_by_the_store {
+            // The ledger read the log before the store existed.
+            let mut core = fixture(home.path());
+            core.provider_roots = brain.clone();
+            core.request("snapshot", json!({})).unwrap();
+        }
+        let store = Arc::new(Store::default());
+        let mut core = fixture(home.path());
+        core.provider_roots = brain.clone();
+        core.set_conversation_sink(Some(store.clone()));
+        // The store meets the log on this pass and is given it on the next.
+        core.request("snapshot", json!({})).unwrap();
+        core.request("snapshot", json!({})).unwrap();
+        let facts = store.take();
+        assert_eq!(starts(&facts), Some(Some(t)), "{facts:#?}");
+    }
+}

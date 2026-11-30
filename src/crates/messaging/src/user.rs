@@ -1,14 +1,26 @@
 //! The person's own words from the HUD: what the clipboard window sends into
-//! a Claude Code, Codex or DeepSeek Harness session, or into a new one. They
-//! go as the person typed them (`PromptForm::Own`), with no label, no reply
-//! line and no journal: the person reads the answer in the session itself.
-//! They do not need agent messages switched on, only each client's own
-//! "Send messages" switch.
+//! a Claude Code, Codex, Antigravity, DeepSeek Harness, Pi or OpenCode
+//! session, or into a new one of any of them installed here. They go as the
+//! person typed them (`PromptForm::Own`), with no label, no reply line and no
+//! journal: the person reads the answer in the session itself. They do not
+//! need agent messages switched on: the window offers each of these agents
+//! the person has turned on in Agent HUD and, where it has one, whose own
+//! "Send messages" switch is on (`user_client_off`); a Pi or OpenCode session
+//! only while it is open in its client, where Agent HUD's observer hands the
+//! words over. Words that go throw the paper plane from the person to the
+//! session (`person_flight`).
 use super::*;
 use agent_hud_core::naming::surfaces::{Category, Surface, AGENT_HUD};
 
 /// The clients the clipboard window sends to.
-pub const USER_CLIENTS: [&str; 3] = ["claude", "codex", "deepseek"];
+pub const USER_CLIENTS: [&str; 6] = [
+    "claude",
+    "codex",
+    "antigravity",
+    "deepseek",
+    "pi",
+    "opencode",
+];
 
 /// Where the person's words go: a session there is, or a new one of
 /// `client` in `folder` (empty: a task folder of its own).
@@ -24,22 +36,36 @@ pub enum UserTarget {
 impl Messaging {
     /// The sessions the person can send to, newest first, each with whether
     /// it takes words now and why not; and the folders each client starts a
-    /// new session in.
+    /// new session in. Only clients the window offers now are there.
     pub fn user_sessions(&mut self, host: &Host<'_>) -> Value {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
-        self.clients.update_targets(sessions_targets(host.snapshot));
+        let extras = self.live_extras(host);
+        self.sync_targets(host, &extras);
         let language = language(host.snapshot);
         let loaded = self.loaded();
+        let offered = |client: &str| {
+            USER_CLIENTS.contains(&client)
+                && self
+                    .user_client_off(client, host.snapshot, language)
+                    .is_none()
+        };
         let mut rows = sessions(host.snapshot)
-            .filter(|session| USER_CLIENTS.contains(&session["source"].as_str().unwrap_or("")))
-            .map(|session| {
+            .chain(extras.iter())
+            .filter(|session| offered(session["source"].as_str().unwrap_or("")))
+            .filter_map(|session| {
                 let id = session["id"].as_str().unwrap_or_default();
                 let client = session["source"].as_str().unwrap_or_default();
                 let (reachable, reason) =
                     self.reachable(client, id, &loaded, (session, host.snapshot), language);
+                // A Pi or OpenCode session no running client holds would only
+                // keep the words for an hour: not offered.
+                if Provider::parse(client).is_some_and(Provider::uses_observer) && reachable != true
+                {
+                    return None;
+                }
                 let folder =
                     started_in(session).or_else(|| session["cwd"].as_str().map(Into::into));
-                json!({
+                Some(json!({
                     "id": id,
                     "client": client,
                     "title": session["title"],
@@ -53,7 +79,7 @@ impl Messaging {
                     "reachable": reachable,
                     "reason": reason,
                     "updatedAt": session["updatedAt"],
-                })
+                }))
             })
             .collect::<Vec<_>>();
         rows.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
@@ -61,8 +87,7 @@ impl Messaging {
             .starts
             .offers_for(&all_sessions(host.snapshot))
             .into_iter()
-            .filter(|offer| USER_CLIENTS.contains(&offer.provider.as_str()))
-            .filter(|offer| offer.provider != Provider::DeepSeek || self.preferences.deepseek)
+            .filter(|offer| offered(offer.provider.as_str()))
             .map(|offer| {
                 json!({
                     "client": offer.provider.as_str(),
@@ -72,6 +97,25 @@ impl Messaging {
             })
             .collect::<Vec<_>>();
         json!({"sessions": rows, "starts": starts})
+    }
+
+    /// Why the window does not offer `client` now, if it does not: the person
+    /// turned the agent off in Agent HUD, or its own "Send messages" switch
+    /// (Claude Code's and DeepSeek Harness's).
+    fn user_client_off(
+        &self,
+        client: &str,
+        snapshot: &Value,
+        language: Language,
+    ) -> Option<String> {
+        if !agent_on(snapshot, client) {
+            return Some(words::client_off(language, client));
+        }
+        match client {
+            "claude" if !self.preferences.claude => Some(CLAUDE_MESSAGES_OFF.into()),
+            "deepseek" if !self.preferences.deepseek => Some(DEEPSEEK_MESSAGES_OFF.into()),
+            _ => None,
+        }
     }
 
     /// Sends `text` to `target` as the person. Answers `{state, reason,
@@ -113,8 +157,12 @@ impl Messaging {
         if !USER_CLIENTS.contains(&client) {
             return Ok(refused(&words::other_client(language)));
         }
-        self.clients.update_targets(sessions_targets(host.snapshot));
-        let Some(session) = find_in(host.snapshot, client, session_id) else {
+        if let Some(reason) = self.user_client_off(client, host.snapshot, language) {
+            return Ok(refused(&reason));
+        }
+        let extras = self.live_extras(host);
+        self.sync_targets(host, &extras);
+        let Some(session) = find_in_any(host.snapshot, &extras, client, session_id) else {
             return Ok(refused(&words::unknown(language)));
         };
         let id = session["id"].as_str().unwrap_or(session_id).to_owned();
@@ -141,8 +189,15 @@ impl Messaging {
         Ok(match receipt {
             Ok(receipt) => {
                 self.clients.delivered(&receipt, surface, now);
+                let state = delivered(receipt.state);
+                if !matches!(state, "refused" | "expired") {
+                    (self.fly)(person_flight(
+                        &party_any(host.snapshot, &extras, client, &id),
+                        false,
+                    ));
+                }
                 json!({
-                    "state": delivered(receipt.state),
+                    "state": state,
                     "reason": receipt.reason.as_deref().map(plain),
                     "sessionId": id,
                 })
@@ -164,8 +219,8 @@ impl Messaging {
         if !USER_CLIENTS.contains(&client) {
             return Ok(refused(&words::other_client(language)));
         }
-        if client == "deepseek" && !self.preferences.deepseek {
-            return Ok(refused(DEEPSEEK_MESSAGES_OFF));
+        if let Some(reason) = self.user_client_off(client, host.snapshot, language) {
+            return Ok(refused(&reason));
         }
         let provider = provider(client);
         let offers = self.starts.offers_for(&all_sessions(host.snapshot));
@@ -192,6 +247,7 @@ impl Messaging {
                 folder: folder.to_owned(),
                 title: Some(title_of(text)),
                 model: None,
+                reasoning_effort: None,
             },
             &offers,
         );
@@ -201,12 +257,21 @@ impl Messaging {
                 if receipt.handoff_pending {
                     (self.follow)(receipt.clone());
                 }
+                let state = match receipt.state.as_str() {
+                    "started" => "started",
+                    "uncertain" => "uncertain",
+                    _ => "refused",
+                };
+                if state != "refused" {
+                    let newcomer = Party {
+                        client: client.to_owned(),
+                        session_id: receipt.session_id.clone().unwrap_or_default(),
+                        title: None,
+                    };
+                    (self.fly)(person_flight(&newcomer, true));
+                }
                 json!({
-                    "state": match receipt.state.as_str() {
-                        "started" => "started",
-                        "uncertain" => "uncertain",
-                        _ => "refused",
-                    },
+                    "state": state,
                     "reason": receipt.reason.as_deref().map(plain),
                     "sessionId": receipt.session_id,
                 })

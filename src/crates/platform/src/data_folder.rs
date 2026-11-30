@@ -26,9 +26,9 @@ pub(crate) const WINDOWS: &str = MAC;
 #[allow(dead_code)]
 pub(crate) const LINUX: &str = MAC;
 /// The name earlier builds used on every system.
-const EARLIER: &str = "app.agenthud.next";
+pub(crate) const EARLIER: &str = "app.agenthud.next";
 /// Whether this build uses and moves the earlier folder. Off in the fork.
-const ADOPTS_EARLIER: bool = false;
+pub(crate) const ADOPTS_EARLIER: bool = false;
 /// The file every collector locks in the folder it uses. Once it is in this
 /// build's folder, that folder is the one in use.
 pub(crate) const LOCK: &str = "instance.lock";
@@ -43,6 +43,18 @@ pub(crate) fn resolve(parent: &Path, name: &str) -> PathBuf {
     } else {
         earlier
     }
+}
+
+/// The data folders builds kept under `old` before the app's folder in the
+/// home folder, each with where it goes under `new`: this build's own,
+/// named `name` there, and an earlier build's. The fork moves only its
+/// own: `app.agenthud.next` is the official app's (`ADOPTS_EARLIER`).
+pub(crate) fn home_moves(old: &Path, new: &Path, name: &str) -> Vec<(PathBuf, PathBuf)> {
+    let mut moves = vec![(old.join(WINDOWS), new.join(name))];
+    if ADOPTS_EARLIER {
+        moves.push((old.join(EARLIER), new.join(EARLIER)));
+    }
+    moves
 }
 
 /// An earlier build's folder under `parent`, while it is there.
@@ -115,6 +127,36 @@ mod tests {
         for name in [MAC, WINDOWS, LINUX] {
             assert_eq!(config["identifier"], name, "{file}");
         }
+    }
+
+    /// Agent HUD Fork (ticket 93): upstream 0.7 moves the data folders of
+    /// earlier Windows builds into the home folder. The fork moves its own
+    /// and never the official app's `app.agenthud.next`.
+    #[test]
+    fn the_move_into_the_home_folder_leaves_the_official_apps_earlier_folder() {
+        let (old, new) = (
+            std::env::temp_dir().join("old"),
+            std::env::temp_dir().join("new"),
+        );
+        let moves = home_moves(&old, &new, "here");
+        assert_eq!(moves, [(old.join(MAC), new.join("here"))]);
+        assert!(moves
+            .iter()
+            .all(|(old, new)| { !old.ends_with(EARLIER) && !new.ends_with(EARLIER) }));
+    }
+
+    /// The lock every copy that owns client hooks takes is in a folder of
+    /// the fork's own name on this system, never in the official app's
+    /// `app.agenthud` (upstream 0.7 names that folder in its OS adapters).
+    #[test]
+    fn the_shared_lock_is_in_a_folder_of_the_forks_own_name() {
+        let home = std::env::temp_dir();
+        let folder = crate::os::shared_lock_folder(&home);
+        let names: Vec<_> = folder.iter().filter_map(|part| part.to_str()).collect();
+        assert!(names.contains(&MAC), "{}", folder.display());
+        assert!(!names.contains(&"app.agenthud"), "{}", folder.display());
+        let old = crate::os::legacy_lock_folder(&home);
+        assert!(old.is_none_or(|old| !old.ends_with("app.agenthud")));
     }
 
     #[test]

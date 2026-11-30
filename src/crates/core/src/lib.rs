@@ -166,6 +166,9 @@ pub struct AgentHudCore {
     /// Each log's turn that started without the user's words, until its
     /// first prompt line names them (`conversation_collect::Gathered`).
     conversation_awaiting: HashMap<PathBuf, String>,
+    /// Each log's tool calls whose results are still to come
+    /// (`conversation_collect::Gathered::open`).
+    conversation_calls: HashMap<PathBuf, std::collections::VecDeque<(String, bool)>>,
     workbuddy_metering: agent_hud_agents::buddy::transcript::WorkBuddyMeteringReading,
     /// What each listed session's row shows of its breakdown (a key of its
     /// logs' read offsets, and the value), until its logs move.
@@ -179,12 +182,19 @@ impl AgentHudCore {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or(Value::Null);
-        let mut settings = json!({"quotaDisplay":"consumed","codexHomes":[],"claudeHomes":[],"antigravityCliSettings":[],"appearance":"system","appearanceFollowsScreen":false,"language":"system","clientHooks":false,"optInApprovals":[],"readCopilotQuota":false,"approvalWaitMinutes":10,"launchAtLogin":true,"animations":true,"hudVisible":true,"showMenuBarIcon":true,"hudTools":false,"claudeAnswers":true,"agentMessages":false,"agentMessagesAsUser":false,"agentMessagesLimit":10,"claudeMessages":true,"deepseekMessages":true,"liveStatus":true,"answerInHud":true,"answerOff":[],"autoApprove":false,"autoApproveOff":[],"relayReading":[],"customPrices":{},"relayMultipliers":{},"localKinds":{},"sound":false,"soundNeedsYou":sound_alerts::NEEDS_YOU_SOUND,"soundFinished":sound_alerts::FINISHED_SOUND,"guide":null});
+        let mut settings = json!({"quotaDisplay":"consumed","codexHomes":[],"claudeHomes":[],"antigravityCliSettings":[],"appearance":"system","appearanceFollowsScreen":false,"language":"system","clientHooks":false,"optInApprovals":[],"readCopilotQuota":false,"quotaReading":{},"approvalWaitMinutes":10,"launchAtLogin":true,"animations":true,"hudVisible":true,"showMenuBarIcon":true,"hudTools":false,"claudeAnswers":true,"agentMessages":false,"agentMessagesAsUser":false,"agentMessagesReplies":"whenNeeded","agentMessagesSteerOnOwn":false,"agentMessagesLimit":10,"claudeMessages":true,"deepseekMessages":true,"liveStatus":true,"answerInHud":true,"answerOn":[],"answerOff":[],"autoApprove":false,"autoApproveOn":[],"autoApproveOff":[],"relayReading":[],"customPrices":{},"relayMultipliers":{},"localKinds":{},"sound":false,"soundNeedsYou":sound_alerts::NEEDS_YOU_SOUND,"soundFinished":sound_alerts::FINISHED_SOUND,"guide":null});
         if let Some(values) = stored["settings"].as_object() {
             for (key, value) in values {
                 if settings.get(key).is_some() {
                     settings[key] = value.clone();
                 }
+            }
+            // "Ask for replies only when needed" turned off, before "Ask for
+            // replies" had three choices: every labelled message asked.
+            if values.get("agentMessagesReplies").is_none()
+                && values.get("agentMessagesRequireReply") == Some(&Value::Bool(false))
+            {
+                settings["agentMessagesReplies"] = json!("always");
             }
         }
         if !guide::valid(&settings["guide"]) {
@@ -274,6 +284,7 @@ impl AgentHudCore {
             conversation_positions: None,
             conversation_gaps: BTreeMap::new(),
             conversation_awaiting: HashMap::new(),
+            conversation_calls: HashMap::new(),
             workbuddy_metering: Default::default(),
             session_rows: Default::default(),
         }

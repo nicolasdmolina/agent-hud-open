@@ -6,6 +6,10 @@ use super::*;
 #[path = "ingestion_windows.rs"]
 mod windows;
 
+#[cfg(unix)]
+#[path = "ingestion_unix.rs"]
+mod unix;
+
 #[test]
 fn codex_cumulative_repeats_and_counter_resets_follow_source_calls() {
     let mut log = Log::new("session.jsonl".into(), "codex");

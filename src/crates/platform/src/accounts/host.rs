@@ -95,6 +95,9 @@ impl Host for AccountContext {
     fn unseal_safe_storage(&self, app: &str, encrypted: &[u8]) -> Answer<String> {
         crate::os::unseal_safe_storage(&self.folder(Base::AppData), app, encrypted)
     }
+    fn app_secret(&self, service: &str, account: &str) -> Answer<String> {
+        crate::os::app_secret(service, account)
+    }
     fn saved_credential(&self, agent: &str) -> Result<Option<Value>, String> {
         if agent == agent_hud_agents::relays::MANUAL {
             return credentials::relay_sources(self).map(Some);
@@ -121,6 +124,14 @@ impl Host for AccountContext {
         }
         setting == agent_hud_agents::copilot::account::CONSENT
             && self.copilot_consent.load(Ordering::Acquire)
+    }
+    fn quota_reading(&self, agent: &str) -> agent_hud_agents::account::QuotaReading {
+        self.quota_levels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent)
+            .copied()
+            .unwrap_or(agent_hud_agents::account::QuotaReading::Full)
     }
     fn http_json(&self, request: &HttpRequest) -> Result<Value, HttpFailure> {
         let mut builder = match request.body {

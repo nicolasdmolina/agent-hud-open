@@ -80,20 +80,32 @@ export interface SourcePreferences {
   live?: boolean;
   reminders?: boolean;
 }
+/** `off`: no quota; `official`: only the agent's own app; `full`: also other
+ * apps' sign-ins and the vendor's web service. */
+export type QuotaReadingLevel = "off" | "official" | "full";
+
 export interface AppSettings {
-  /** Live status and completion reminders for every client; each client's
-   * own switch holds beneath it. Default on. */
+  /** Live status and completion reminders for every client that has not
+   * been set on its own page (`SourcePreferences.live`). Default on. */
   liveStatus?: boolean;
-  /** Approval requests and questions answered in the HUD; off, every client
-   * asks by itself. Default on. */
+  /** Approval requests and questions answered in the HUD, for every client
+   * not in `answerOn` or `answerOff`. Default on. */
   answerInHud?: boolean;
-  /** Clients (`ClientRow.id`) whose requests stay with them while answering
-   * in the HUD is on. */
+  /** Clients (`ClientRow.id`) turned on for answering in the HUD on their
+   * own page, whatever `answerInHud` says. */
+  answerOn?: string[];
+  /** Clients (`ClientRow.id`) turned off for answering in the HUD on their
+   * own page, whatever `answerInHud` says. */
   answerOff?: string[];
-  /** Permission requests allowed at once, with no card, while answering in
-   * the HUD is on; questions and plans still wait. Default off. */
+  /** Permission requests allowed at once, with no card, for every client
+   * not in `autoApproveOn` or `autoApproveOff`; only for clients answered in
+   * the HUD. Questions and plans still wait. Default off. */
   autoApprove?: boolean;
-  /** Clients (`ClientRow.id`) not approved automatically while it is on. */
+  /** Clients (`ClientRow.id`) turned on for approving automatically on their
+   * own page, whatever `autoApprove` says. */
+  autoApproveOn?: string[];
+  /** Clients (`ClientRow.id`) turned off for approving automatically on
+   * their own page, whatever `autoApprove` says. */
   autoApproveOff?: string[];
   /** Display quota percentages as used or available; readings remain usedPercent. */
   quotaDisplay?: "consumed" | "remaining";
@@ -111,6 +123,8 @@ export interface AppSettings {
    * while client hooks are on. */
   optInApprovals?: string[];
   readCopilotQuota?: boolean;
+  /** How far each agent's quota may be read, by agent id; one not named reads in full. */
+  quotaReading?: Record<string, QuotaReadingLevel>;
   /** The relay hosts whose balance may be read with the key the client already sends them. */
   relayReading?: string[];
   /** The owner's prices per million tokens, by model as recorded (`model` or `model#route`). */
@@ -132,6 +146,12 @@ export interface AppSettings {
   agentMessages?: boolean;
   /** Agents' messages go in as the user's own words, with no label. */
   agentMessagesAsUser?: boolean;
+  /** Which agents' messages ask for a reply: none, those the sending agent says need one (the default), or every message but a reply. */
+  agentMessagesReplies?: "never" | "whenNeeded" | "always";
+  /** Before agentMessagesReplies: false was "always". Read only when that is unset. */
+  agentMessagesRequireReply?: boolean;
+  /** Agents steer on their own to correct a turn in progress; off unless turned on. */
+  agentMessagesSteerOnOwn?: boolean;
   /** Passes in a row with no word from the user before agents' messages stop; null for no limit. */
   agentMessagesLimit?: number | null;
   /** Messages may go into Claude Code sessions through Agent HUD's plugin; on unless turned off. */

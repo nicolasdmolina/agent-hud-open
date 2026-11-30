@@ -8,6 +8,7 @@ use agent_hud_platform::delivery::{
     fixtures::{StartFixture, SESSION as STARTED},
     AntigravityTransport, CodexTransport, LocalClientPaths, Receipt,
 };
+use follow_up::{FOLLOW_UP_LATEST_MS, RUNNING_CHECK_MS};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -41,8 +42,10 @@ fn compressed(session: &str) -> bool {
 
 /// A Codex that queues what it is given and remembers it. A steer goes into
 /// its turn in progress, unless it has none (`.1`, idle): then nothing goes in.
+/// With `.2`, nothing that takes a steer answers, as with the current
+/// desktop app (#178).
 #[derive(Default)]
-struct Codex(Mutex<Vec<SendRequest>>, AtomicBool);
+struct Codex(Mutex<Vec<SendRequest>>, AtomicBool, AtomicBool);
 impl CodexTransport for Codex {
     fn deliver(
         &self,
@@ -53,6 +56,9 @@ impl CodexTransport for Codex {
     ) -> delivery::Result<Receipt> {
         self.0.lock().unwrap().push(request.clone());
         let steer = request.operation == Operation::Steer;
+        if steer && self.2.load(AtomicOrdering::SeqCst) {
+            return Err(delivery::Failure::Unavailable("Native owner socket".into()));
+        }
         if steer && self.1.load(AtomicOrdering::SeqCst) {
             return Err(delivery::Failure::Rejected(
                 delivery::NO_TURN_TO_STEER.into(),
@@ -72,8 +78,13 @@ impl CodexTransport for Codex {
                 DeliveryState::Queued
             },
             at_ms: 0,
-            reason: None,
+            // No app has the thread open when the words say so (Open #154).
+            reason: (!steer && request.text.contains("closed thread"))
+                .then(|| "Queued until Codex opens the thread".into()),
         })
+    }
+    fn steer_owner(&self, _data: &Path) -> bool {
+        !self.2.load(AtomicOrdering::SeqCst)
     }
 }
 
@@ -133,6 +144,9 @@ struct Transcripts {
     decoder: Arc<Mutex<Option<(String, u64, usize)>>>,
     /// `session_detail` calls answered.
     calls: Arc<AtomicUsize>,
+    /// Extra indexed session heads returned by `session_detail` for sessions
+    /// outside the 24-hour snapshot.
+    sessions: Arc<Mutex<BTreeMap<String, Value>>>,
 }
 /// A product's store of conversation turns, in memory: the turns of each
 /// session, built from the facts the collector hands it.
@@ -263,6 +277,7 @@ impl Transcripts {
                         row["text"].as_str().unwrap_or_default().to_owned()
                     },
                     at_ms: Some(at),
+                    detail: None,
                 })
             };
             store
@@ -309,13 +324,14 @@ impl Transcripts {
                 "with a store no page is read, but DeepSeek Harness's"
             );
             self.calls.fetch_add(1, AtomicOrdering::SeqCst);
-            let rows = self
-                .rows
-                .lock()
-                .unwrap()
-                .get(id)
-                .cloned()
-                .ok_or("Session was not found; refresh first")?;
+            let session_head = self.sessions.lock().unwrap().get(id).cloned();
+            let rows = self.rows.lock().unwrap().get(id).cloned();
+            let Some(rows) = rows else {
+                if let Some(session) = session_head {
+                    return Ok(json!({"session": session, "messages": []}));
+                }
+                return Err("Session was not found; refresh first".into());
+            };
             let limit = params["messageLimit"].as_u64().unwrap_or(100) as usize;
             let end = rows.len() as u64;
             if params["messageTail"] == true && compressed(id) {
@@ -386,6 +402,13 @@ impl World {
         Self::new_with_antigravity(preferences, false)
     }
     fn new_with_antigravity(preferences: Preferences, uncertain: bool) -> Self {
+        Self::build(preferences, uncertain, &[])
+    }
+    /// With these clients' command lines installed (Pi, OpenCode).
+    fn new_with_commands(preferences: Preferences, installed: &[Provider]) -> Self {
+        Self::build(preferences, false, installed)
+    }
+    fn build(preferences: Preferences, uncertain: bool, installed: &[Provider]) -> Self {
         let fixture = StartFixture::new();
         let channel = fixture.root.join("claude-channel");
         let harness_channel = fixture.root.join("deepseek-channel");
@@ -417,9 +440,18 @@ impl World {
                 codex_command: true,
             },
             clients.clone(),
-            fixture
-                .starts()
-                .with_deepseek_channel(clients.deepseek_channel()),
+            {
+                let mut starts = fixture.starts();
+                starts.set_commands(
+                    installed
+                        .iter()
+                        .map(|provider| {
+                            (*provider, fixture.root.join("bin").join(provider.as_str()))
+                        })
+                        .collect(),
+                );
+                starts.with_deepseek_channel(clients.deepseek_channel())
+            },
             Arc::new(move |receipt| follow.lock().unwrap().push(receipt)),
             Arc::new(move |flight| fly.lock().unwrap().push(flight)),
         );
@@ -450,7 +482,7 @@ impl World {
     fn on() -> Self {
         Self::new(Preferences {
             enabled: true,
-            ..Default::default()
+            ..every_message_asks()
         })
     }
     /// The session runs Agent HUD's plugin: it checked in just now.
@@ -481,7 +513,44 @@ impl World {
         self.harness_channel
             .join(format!("prompts/{HARNESS_OWN}/{id}.json"))
     }
+    /// One call from `caller`. A sending call's agent reads only `delivered`
+    /// (with `reason`, and a started session's `sessionId`); for the tests,
+    /// what the journal kept of the message it sent is added: `id`, `state`
+    /// (refused when nothing was journaled) and `pass`.
     fn call(&mut self, caller: Option<(&str, &str)>, name: &str, arguments: Value) -> Value {
+        let before = self.newest().map(|message| message.id);
+        let mut answer = self.raw(caller, name, arguments);
+        if !matches!(name, "send_message" | "start_session") {
+            return answer;
+        }
+        match self
+            .newest()
+            .filter(|message| Some(&message.id) != before.as_ref())
+        {
+            Some(message) => {
+                answer["id"] = json!(message.id);
+                answer["state"] = json!(message.state);
+                answer["pass"] = json!(message.count);
+            }
+            None if answer["delivered"] == false => answer["state"] = json!("refused"),
+            None => {}
+        }
+        answer
+    }
+    /// The reply that settled the message `id`, as the journal keeps it.
+    fn replied_by(&self, id: &str) -> Option<String> {
+        self.messaging.journal.find(id).unwrap().replied_by.clone()
+    }
+    /// The message the journal kept last.
+    fn newest(&mut self) -> Option<Message> {
+        self.messaging
+            .journal
+            .messages_mut()
+            .last()
+            .map(|m| m.clone())
+    }
+    /// One call from `caller`, answered as its agent reads it.
+    fn raw(&mut self, caller: Option<(&str, &str)>, name: &str, arguments: Value) -> Value {
         let query = self.transcripts.query();
         let host = Host {
             snapshot: &self.snapshot,
@@ -509,8 +578,72 @@ impl World {
     fn send(&mut self, from: (&str, &str), to: &str, text: &str) -> Value {
         self.call(Some(from), "send_message", json!({"to":to,"text":text}))
     }
-    fn get(&mut self, id: &Value) -> Value {
-        self.call(Some(("claude", CLAUDE)), "get_message", json!({"id":id}))
+    /// The places the clipboard window offers the person.
+    fn user_sessions(&mut self) -> Value {
+        let query = self.transcripts.query();
+        let host = Host {
+            snapshot: &self.snapshot,
+            query: &query,
+            conversations: None,
+        };
+        self.messaging.user_sessions(&host)
+    }
+    /// The person's own words from the clipboard window to `target`.
+    fn user_send(&mut self, target: Value, text: &str) -> Value {
+        let query = self.transcripts.query();
+        let host = Host {
+            snapshot: &self.snapshot,
+            query: &query,
+            conversations: None,
+        };
+        let target: UserTarget = serde_json::from_value(target).unwrap();
+        self.messaging
+            .user_send(&target, text, &host, 1_792_600_000_000)
+            .unwrap()
+    }
+    /// Where a message stands as Agent HUD reads it now, the way the plane
+    /// back reads it: its delivery receipt, then its own turn in the
+    /// recipient's conversation (started, or done with that turn's last
+    /// reply). Where the turn was found is kept, as the plane back keeps it.
+    fn read(&mut self, id: &Value) -> Value {
+        let id = id.as_str().unwrap();
+        let mut message = self.messaging.journal.find(id).cloned().unwrap();
+        let mut state = message.state.clone();
+        if message.kind == Kind::Send {
+            if let Ok(Some(receipt)) = self.clients.receipt(
+                provider(&message.to.client),
+                &message.to.session_id,
+                &message.request_id,
+            ) {
+                state = delivered(receipt.state).to_owned();
+            }
+        }
+        let query = self.transcripts.query();
+        let host = Host {
+            snapshot: &self.snapshot,
+            query: &query,
+            conversations: self
+                .transcripts
+                .store
+                .as_deref()
+                .map(|store| store as &dyn Turns),
+        };
+        let mut answer = Value::Null;
+        let mut ended_at = Value::Null;
+        if !message.to.session_id.is_empty() && state != "refused" {
+            if let Some(found) = transcript::answer(&host, &message) {
+                message.turn = Some(found.turn.clone());
+                state = if found.done { "done" } else { "started" }.into();
+                if found.done {
+                    answer = found.answer.map(Value::String).unwrap_or(Value::Null);
+                    ended_at = found.ended_at.unwrap_or(Value::Null);
+                }
+            }
+        }
+        if let Some(kept) = self.messaging.journal.messages_mut().find(|m| m.id == id) {
+            kept.turn = message.turn.clone();
+        }
+        json!({"state": state, "answer": answer, "endedAt": ended_at})
     }
     fn maintain(&mut self, now: i64) {
         let query = self.transcripts.query();
@@ -586,21 +719,79 @@ fn an_uncertain_antigravity_send_is_not_reported_as_refused() {
     let mut world = World::new_with_antigravity(
         Preferences {
             enabled: true,
-            ..Default::default()
+            ..every_message_asks()
         },
         true,
     );
     world.antigravity();
     let sent = world.send(("claude", CLAUDE), ANTIGRAVITY, "fixture message");
     assert_eq!(sent["state"], "uncertain", "{sent}");
-    let read = world.get(&sent["id"]);
+    let read = world.read(&sent["id"]);
     assert_eq!(read["state"], "uncertain", "{read}");
+}
+
+/// A sending call tells its agent only whether the words were handed over:
+/// no message id to look up and no state to follow, since the other side
+/// answers, if it does, with a message of its own.
+#[test]
+fn a_send_answers_only_whether_the_words_were_handed_over() {
+    let mut world = World::on();
+    let sent = world.raw(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":CODEX,"text":"Review this"}),
+    );
+    assert_eq!(sent, json!({"delivered": true}));
+    let refused = world.raw(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":CLAUDE,"text":"Note to self"}),
+    );
+    assert_eq!(refused["delivered"], false, "{refused}");
+    assert_eq!(refused["reason"], "That is your own session.");
+    let mut world = World::new_with_antigravity(
+        Preferences {
+            enabled: true,
+            ..every_message_asks()
+        },
+        true,
+    );
+    world.antigravity();
+    let unsure = world.raw(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":ANTIGRAVITY,"text":"Plan it"}),
+    );
+    assert!(unsure["delivered"].is_null(), "{unsure}");
+    assert!(unsure["reason"].is_string(), "{unsure}");
+}
+
+/// A message Codex queued for a thread no app has open is handed over, and
+/// the sender reads that it still waits, not that it went in (Open #154).
+#[test]
+fn a_queued_message_that_waits_for_its_thread_to_open_says_so() {
+    let mut world = World::on();
+    let sent = world.raw(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":CODEX,"text":"Review this closed thread"}),
+    );
+    assert_eq!(
+        sent,
+        json!({"delivered": true, "reason": "Queued until Codex opens the thread"})
+    );
 }
 
 #[test]
 fn the_group_lists_its_five_tools_only_while_it_is_on() {
-    assert_eq!(Messaging::tools(false), json!({"tools":[]}));
-    let names = Messaging::tools(true)["tools"]
+    assert_eq!(
+        Messaging::tools(&Preferences::default()),
+        json!({"tools":[]})
+    );
+    let names = Messaging::tools(&Preferences {
+        enabled: true,
+        ..every_message_asks()
+    })["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -613,13 +804,68 @@ fn the_group_lists_its_five_tools_only_while_it_is_on() {
             "list_models",
             "send_message",
             "start_session",
-            "get_message"
+            "list_sent_messages"
         ]
     );
-    for tool in Messaging::tools(true)["tools"].as_array().unwrap() {
+    for tool in Messaging::tools(&Preferences {
+        enabled: true,
+        ..every_message_asks()
+    })["tools"]
+        .as_array()
+        .unwrap()
+    {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(tool["description"].as_str().unwrap().len() > 80);
     }
+}
+
+#[test]
+fn the_outbox_lists_this_sessions_own_sends_newest_first() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let first = world.send(("claude", CLAUDE), CODEX, "Review this");
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    let second = world.send(("claude", CLAUDE), QUIET, "Second");
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    // Another session's send stays out of this session's outbox.
+    let other = world.send(("codex", CODEX), CLAUDE, "Not mine");
+    assert_eq!(other["state"], "queued", "{other}");
+    let outbox = world.call(Some(("claude", CLAUDE)), "list_sent_messages", json!({}));
+    let ids = outbox["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [second_id.clone(), first_id.clone()], "{outbox}");
+    assert_eq!(outbox["count"], 2);
+    assert_eq!(outbox["messages"][0]["to"]["sessionId"], QUIET);
+    assert_eq!(outbox["messages"][0]["state"], "queued");
+    // The limit takes the newest only.
+    let one = world.call(
+        Some(("claude", CLAUDE)),
+        "list_sent_messages",
+        json!({"limit":1}),
+    );
+    assert_eq!(one["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(one["messages"][0]["id"], second_id);
+    // `since` keeps what was sent at or after it.
+    let at = world.messaging.journal.find(&first_id).unwrap().sent_at_ms;
+    let after = world.call(
+        Some(("claude", CLAUDE)),
+        "list_sent_messages",
+        json!({"since": at + 1}),
+    );
+    assert_eq!(after["messages"].as_array().unwrap().len(), 0, "{after}");
+    let all = world.call(
+        Some(("claude", CLAUDE)),
+        "list_sent_messages",
+        json!({"since": at}),
+    );
+    assert_eq!(all["messages"].as_array().unwrap().len(), 2, "{all}");
+    // Without a caller it refuses rather than listing everyone's sends.
+    let anonymous = world.call(None, "list_sent_messages", json!({}));
+    assert_eq!(anonymous["state"], "refused");
 }
 
 #[test]
@@ -744,11 +990,11 @@ fn a_labelled_message_names_its_sender_and_says_how_to_reply_and_waits_in_the_qu
     let first = sent.text.lines().next().unwrap();
     assert_eq!(
         first,
-        format!("[Agent HUD · from Claude Code · Fix the login · {id}]")
+        format!("[Agent HUD · from Claude Code · Fix the login · {id} · sender {CLAUDE}]")
     );
     assert!(sent.text.contains(&text), "the text goes whole");
     // Codex names agent-hud's tool with an underscore.
-    assert!(sent.text.ends_with(&format!("Reply with agent-hud's MCP tool mcp__agent_hud__send_message, reply_to: {id}: your reply reaches the sender as a message. Without that tool, answer here: the sender can read this turn's last reply.")), "{}", sent.text);
+    assert!(sent.text.ends_with(&format!("When you finish, reply with agent-hud's MCP tool mcp__agent_hud__send_message, reply_to: {id}, even if only to say done: your reply reaches the sender as a message.")), "{}", sent.text);
 }
 
 #[test]
@@ -759,9 +1005,9 @@ fn chinese_labels_follow_the_app_language() {
     let id = answer["id"].as_str().unwrap();
     let sent = world.codex.0.lock().unwrap()[0].text.clone();
     assert!(sent.starts_with(&format!(
-        "[Agent HUD · 来自 Claude Code · Fix the login · {id}]"
+        "[Agent HUD · 来自 Claude Code · Fix the login · {id} · 发送方 {CLAUDE}]"
     )));
-    assert!(sent.ends_with(&format!("请用 agent-hud 的 MCP 工具 mcp__agent_hud__send_message 回复，reply_to: {id}，回复会作为一条消息送到发件方。没有这个工具时就直接作答，发件方能取回你这一轮最后的回答。")), "{sent}");
+    assert!(sent.ends_with(&format!("做完后用 agent-hud 的 MCP 工具 mcp__agent_hud__send_message 回复，reply_to: {id}，只说一句“完成”也行；回复会作为一条消息送到发件方。")), "{sent}");
 }
 
 #[test]
@@ -770,12 +1016,190 @@ fn as_the_user_the_words_go_bare() {
         enabled: true,
         as_user: true,
         limit: Some(10),
-        ..Default::default()
+        ..every_message_asks()
     });
     world.send(("claude", CLAUDE), CODEX, "Ship it");
     let sent = world.codex.0.lock().unwrap()[0].clone();
     assert_eq!(sent.text, "Ship it");
     assert_eq!(sent.form, PromptForm::Own);
+}
+
+/// "Ask for replies" When needed: the sender's `require_reply` decides
+/// the reply line. A message that needs a reply is labelled, under "Send as
+/// me" too; one that does not ends with its own words.
+#[test]
+fn with_the_reply_choice_the_sender_says_which_messages_ask_for_a_reply() {
+    for as_user in [false, true] {
+        let mut world = World::new(Preferences {
+            enabled: true,
+            as_user,
+            replies: Replies::WhenNeeded,
+            limit: Some(10),
+            ..every_message_asks()
+        });
+        let send = |world: &mut World, arguments: Value| {
+            let answer = world.call(Some(("claude", CLAUDE)), "send_message", arguments);
+            assert_eq!(answer["state"], "queued", "{answer}");
+            world.codex.0.lock().unwrap().last().unwrap().clone()
+        };
+        let plain = send(&mut world, json!({"to":CODEX,"text":"Ship it"}));
+        if as_user {
+            assert_eq!(plain.text, "Ship it");
+            assert_eq!(plain.form, PromptForm::Own);
+        } else {
+            assert!(
+                plain.text.starts_with("[Agent HUD · from Claude Code"),
+                "{}",
+                plain.text
+            );
+            assert!(plain.text.ends_with("\n\nShip it"), "{}", plain.text);
+            assert_eq!(plain.form, PromptForm::Labelled);
+        }
+        let unasked = send(
+            &mut world,
+            json!({"to":CODEX,"text":"Ship it","require_reply":false}),
+        );
+        assert_eq!(unasked.text.lines().last(), Some("Ship it"));
+        let asked = send(
+            &mut world,
+            json!({"to":CODEX,"text":"Ship it","require_reply":true}),
+        );
+        assert_eq!(asked.form, PromptForm::Labelled, "as_user {as_user}");
+        assert!(
+            asked.text.starts_with("[Agent HUD · from Claude Code"),
+            "{}",
+            asked.text
+        );
+        assert!(
+            asked
+                .text
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with("When you finish, reply with "),
+            "{}",
+            asked.text
+        );
+    }
+    // Always: every labelled message asks, whatever the argument, except a
+    // reply, which asks only when its sender passes require_reply.
+    let mut world = World::on();
+    let answer = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":CODEX,"text":"Ship it","require_reply":false}),
+    );
+    assert_eq!(answer["state"], "queued", "{answer}");
+    let sent = world.codex.0.lock().unwrap().last().unwrap().clone();
+    assert!(sent
+        .text
+        .lines()
+        .last()
+        .unwrap()
+        .starts_with("When you finish, reply with "));
+}
+
+/// "Ask for replies" Always: a reply asks only on request, so a correction
+/// sent as a reply can still be answered; Never: nothing asks, and nothing
+/// is followed up.
+#[test]
+fn always_lets_a_reply_ask_on_request_and_never_asks_nothing() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let first = world.send(("claude", CLAUDE), QUIET, "Fix the retry loop");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    let reply = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"text":"Which retry loop?","reply_to":id,"require_reply":true}),
+    );
+    let reply_id = reply["id"].as_str().unwrap().to_owned();
+    let words = world.claude_words(CLAUDE, &reply_id);
+    assert!(
+        words.ends_with(&format!("reply_to: {reply_id}, even if only to say done: your reply reaches the sender as a message.")),
+        "{words}"
+    );
+    assert!(world.messaging.journal.find(&reply_id).unwrap().asked);
+
+    let mut world = World::new(Preferences {
+        enabled: true,
+        replies: Replies::Never,
+        ..Default::default()
+    });
+    world.check_in(QUIET);
+    let sent = 1_792_600_000_000i64;
+    let first = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":QUIET,"text":"Fix the retry loop","require_reply":true}),
+    );
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    assert!(delivered.ends_with("\n\nFix the retry loop"), "{delivered}");
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    world.transcripts.reply(QUIET, "q1", "Fixed it.");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
+    );
+    world.maintain(sent + 5_000);
+    world.maintain(sent + 120_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+}
+
+/// `require_reply` is listed for both tools in When needed, for send_message
+/// alone in Always (for replies), and not in Never; `send_message` says
+/// which messages ask.
+#[test]
+fn the_reply_choice_is_listed_as_ask_for_replies_says() {
+    let listed = |replies| {
+        Messaging::tools(&Preferences {
+            enabled: true,
+            replies,
+            ..Default::default()
+        })
+    };
+    // When needed unless the user chose; the old switch off reads as Always.
+    assert_eq!(Preferences::read(&json!({})).replies, Replies::WhenNeeded);
+    assert_eq!(
+        Preferences::read(&json!({"agentMessagesRequireReply":false})).replies,
+        Replies::Always
+    );
+    for (value, replies) in [
+        ("never", Replies::Never),
+        ("whenNeeded", Replies::WhenNeeded),
+        ("always", Replies::Always),
+    ] {
+        let settings = json!({"agentMessagesReplies":value,"agentMessagesRequireReply":false});
+        assert_eq!(Preferences::read(&settings).replies, replies);
+    }
+    let takers = |tools: &Value| {
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| tool["inputSchema"]["properties"]["require_reply"].is_object())
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let never = listed(Replies::Never);
+    assert!(takers(&never).is_empty());
+    assert!(
+        never.to_string().contains("It is not asked to reply"),
+        "{never}"
+    );
+    let needed = listed(Replies::WhenNeeded);
+    assert_eq!(takers(&needed), ["send_message", "start_session"]);
+    assert!(needed
+        .to_string()
+        .contains("only when you pass require_reply true"));
+    let always = listed(Replies::Always);
+    assert_eq!(takers(&always), ["send_message"]);
+    assert!(always
+        .to_string()
+        .contains("A reply (reply_to) carries no such line"));
 }
 
 #[test]
@@ -886,17 +1310,17 @@ fn a_deepseek_harness_session_takes_a_message_through_its_plugin_and_its_answer_
         serde_json::from_slice(&std::fs::read(world.harness_prompt(&id)).unwrap()).unwrap();
     let delivered = left["text"].as_str().unwrap().to_owned();
     assert!(delivered.starts_with(&format!(
-        "[Agent HUD · from Claude Code · Fix the login · {id}]"
+        "[Agent HUD · from Claude Code · Fix the login · {id} · sender {CLAUDE}]"
     )));
-    assert!(delivered.ends_with(&format!("Reply with agent-hud's MCP tool mcp__agent-hud__send_message, reply_to: {id}: your reply reaches the sender as a message. Without that tool, answer here: the sender can read this turn's last reply.")), "{delivered}");
+    assert!(delivered.ends_with(&format!("When you finish, reply with agent-hud's MCP tool mcp__agent-hud__send_message, reply_to: {id}, even if only to say done: your reply reaches the sender as a message.")), "{delivered}");
     // Its compressed log's tail marks where it ended: the answer is after.
     assert_eq!(world.messaging.journal.find(&id).unwrap().cursor, Some(2));
     // Open decodes the log from its start to reach that point, a few looks.
     world.transcripts.decode.store(3, AtomicOrdering::SeqCst);
-    assert_eq!(world.get(&json!(id))["state"], "queued");
+    assert_eq!(world.read(&json!(id))["state"], "queued");
     // Harness put it in the session's queue; the plugin says so in its file.
     std::fs::write(world.harness_prompt(&id), br#"{"takenAt":1,"startedAt":2}"#).unwrap();
-    assert_eq!(world.get(&json!(id))["state"], "started");
+    assert_eq!(world.read(&json!(id))["state"], "started");
     // The answer is read from the session's transcript pages.
     world.transcripts.prompt(HARNESS, "h1", &delivered);
     world
@@ -904,13 +1328,11 @@ fn a_deepseek_harness_session_takes_a_message_through_its_plugin_and_its_answer_
         .reply(HARNESS, "h1", "Ported; the tests pass.");
     world.live(HARNESS, json!({"turnId":"h1","turnStartedAt":"2026-10-22T01:00:00Z","endedAt":"2026-10-22T01:03:00Z"}));
     // One look reaches it: the pending pages are asked for again.
-    let done = world.get(&json!(id));
+    let done = world.read(&json!(id));
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["answer"], "Ported; the tests pass.");
     // Read again from where the turn was found: as many looks, the same.
-    assert_eq!(world.get(&json!(id))["answer"], "Ported; the tests pass.");
-    assert_eq!(done["to"]["client"], "deepseek");
-    assert_eq!(done["to"]["sessionId"], HARNESS);
+    assert_eq!(world.read(&json!(id))["answer"], "Ported; the tests pass.");
     // Its own id, as Harness names it, reaches it too.
     let again = world.send(("claude", CLAUDE), HARNESS_OWN, "One more thing");
     assert_eq!(again["state"], "queued", "{again}");
@@ -953,7 +1375,7 @@ fn a_deepseek_harness_session_sends_under_its_own_id_and_the_passes_count() {
     .unwrap();
     let delivered = left["text"].as_str().unwrap().to_owned();
     assert!(delivered.starts_with(&format!(
-        "[Agent HUD · from DeepSeek Harness · Port the parser · {first_id}]"
+        "[Agent HUD · from DeepSeek Harness · Port the parser · {first_id} · sender {HARNESS}]"
     )));
     // Claude's turn began with it; its reply goes back to the Harness session.
     world.transcripts.prompt(QUIET, "q1", &delivered);
@@ -1070,9 +1492,67 @@ fn a_deepseek_harness_session_starts_through_its_plugin_in_a_running_host() {
     world.transcripts.prompt(HARNESS_TWO, "h1", text);
     world.transcripts.reply(HARNESS_TWO, "h1", "Ported.");
     world.live(HARNESS_TWO, json!({"turnId":"h1","turnStartedAt":"2026-10-22T01:00:00Z","endedAt":"2026-10-22T01:03:00Z"}));
-    let done = world.get(&id);
+    let done = world.read(&id);
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["answer"], "Ported.");
+}
+
+/// The journal names a Harness recipient as the snapshot does
+/// (`deepseek:session-…`); the host names a Harness caller as Harness does
+/// (`session-…`). Its reply_to a start or a message is still its own: linked
+/// as the reply, with no follow-up after its turn.
+#[test]
+fn a_deepseek_harness_reply_to_a_start_or_a_message_settles_it() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    world.harness();
+    let host = harness_host(&world.harness_channel, HARNESS_TWO_OWN);
+    let start = world.call(
+        Some(("claude", QUIET)),
+        "start_session",
+        json!({"client":"deepseek","text":"Model the tree","require_reply":true}),
+    );
+    assert_eq!(start["state"], "started", "{start}");
+    let started = start["id"].as_str().unwrap().to_owned();
+    host.join().unwrap();
+    world.harness_session(HARNESS_TWO, HARNESS_TWO_OWN, "Model the tree");
+    let sent = world.send(("claude", QUIET), HARNESS, "Light the tree");
+    assert_eq!(sent["state"], "queued", "{sent}");
+    let message = sent["id"].as_str().unwrap().to_owned();
+    for (own, parent) in [(HARNESS_TWO_OWN, &started), (HARNESS_OWN, &message)] {
+        let parent_to = world.messaging.journal.find(parent).unwrap().to.clone();
+        assert_eq!(parent_to.client, "deepseek");
+        assert_eq!(parent_to.session_id, format!("deepseek:{own}"));
+        let reply = world.call(
+            Some(("deepseek", own)),
+            "send_message",
+            json!({"text":"Done.","reply_to":parent}),
+        );
+        assert_eq!(reply["state"], "queued", "{reply}");
+        assert_eq!(
+            world.replied_by(parent),
+            reply["id"].as_str().map(str::to_owned)
+        );
+        assert!(world
+            .messaging
+            .journal
+            .replies()
+            .contains(reply["id"].as_str().unwrap()));
+    }
+    // Both Harness turns end; a minute on, neither is checked or followed up.
+    let at_ms = 1_792_600_000_000i64;
+    for session in [HARNESS_TWO, HARNESS] {
+        world.live(
+            session,
+            json!({"turnId":"h1","turnStartedAt":at(at_ms + 1_000),"endedAt":at(at_ms + 4_000)}),
+        );
+    }
+    world.maintain(at_ms + 700_000);
+    for parent in [&started, &message] {
+        assert!(follow_up_of(&mut world, parent).is_empty());
+        let settled = world.messaging.journal.find(parent).unwrap();
+        assert!(settled.answered && !settled.follow_up_due(), "{parent}");
+    }
 }
 
 #[test]
@@ -1109,12 +1589,97 @@ fn a_deepseek_harness_session_is_refused_without_its_plugin_or_switch() {
 }
 
 #[test]
+fn a_checked_in_deepseek_session_missing_from_snapshot_is_listed_and_takes_replies() {
+    let mut world = World::on();
+    // Only check the session in via deepseek-channel; leave it absent from
+    // `snapshot["sessions"]` (as happens for a brand-new or >24h reopened session).
+    let folder = world.harness_channel.join("sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join(format!("{HARNESS_TWO_OWN}.json")),
+        json!({"at": 1, "host": 4242, "channelVersion": 3}).to_string(),
+    )
+    .unwrap();
+
+    let list = world.call(
+        Some(("deepseek", HARNESS_TWO_OWN)),
+        "list_sessions",
+        json!({}),
+    );
+    let row = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == HARNESS_TWO)
+        .expect("checked-in Harness session appears in list_sessions");
+    assert_eq!(row["client"], "deepseek");
+    assert_eq!(row["reachable"], true);
+    assert_eq!(row["self"], true);
+    // Repeated list_sessions calls reuse the cached session_detail lookup
+    // until sessionsRevision changes.
+    assert_eq!(world.transcripts.calls.load(AtomicOrdering::SeqCst), 1);
+    let _ = world.call(
+        Some(("deepseek", HARNESS_TWO_OWN)),
+        "list_sessions",
+        json!({}),
+    );
+    assert_eq!(
+        world.transcripts.calls.load(AtomicOrdering::SeqCst),
+        1,
+        "extra session_detail lookup is cached across calls"
+    );
+    world.snapshot["sessionsRevision"] = json!(2);
+    let _ = world.call(Some(("codex", CODEX)), "list_sessions", json!({}));
+    assert_eq!(
+        world.transcripts.calls.load(AtomicOrdering::SeqCst),
+        2,
+        "bumping sessionsRevision refreshes the cached detail"
+    );
+
+    // DSH sends a message to Codex; Codex replies via reply_to alone and with bare `to`.
+    let sent = world.send(("deepseek", HARNESS_TWO_OWN), CODEX, "Ping from DSH");
+    assert_eq!(sent["state"], "queued", "{sent}");
+    let first_id = sent["id"].as_str().unwrap().to_owned();
+
+    let reply = world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"reply_to": first_id, "text": "Reply via reply_to"}),
+    );
+    assert_eq!(reply["delivered"], true, "{reply}");
+    let prompts = world
+        .harness_channel
+        .join(format!("prompts/{HARNESS_TWO_OWN}"));
+    assert_eq!(
+        std::fs::read_dir(&prompts).unwrap().count(),
+        1,
+        "reply landed in DSH prompts folder"
+    );
+
+    let reply_with_to = world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"to": HARNESS_TWO_OWN, "reply_to": first_id, "text": "Reply with bare to"}),
+    );
+    assert_eq!(reply_with_to["delivered"], true, "{reply_with_to}");
+
+    // Turning DeepSeek off hides the checked-in session from list_sessions.
+    world.snapshot["providers"] = json!([{"id": "deepseek", "enabled": false}]);
+    let hidden = world.call(Some(("codex", CODEX)), "list_sessions", json!({}));
+    assert!(!hidden["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == HARNESS_TWO));
+}
+
+#[test]
 fn passes_count_while_messages_wake_each_other_and_stop_at_the_limit() {
     let mut world = World::new(Preferences {
         enabled: true,
         as_user: false,
         limit: Some(3),
-        ..Default::default()
+        ..every_message_asks()
     });
     world.check_in(CLAUDE);
     // The user asked Claude for a review; Claude sends to Codex: pass 1.
@@ -1151,7 +1716,7 @@ fn passes_count_while_messages_wake_each_other_and_stop_at_the_limit() {
     )
     .unwrap();
     assert!(left["text"].as_str().unwrap().starts_with(&format!(
-        "[Agent HUD · from Codex · Review · {second_id} · re {first_id}]"
+        "[Agent HUD · from Codex · Review · {second_id} · sender {CODEX} · re {first_id}]"
     )));
     // Claude's next turn began with Codex's reply: pass 3.
     world
@@ -1218,7 +1783,7 @@ fn with_no_limit_the_passes_go_on() {
         enabled: true,
         as_user: false,
         limit: None,
-        ..Default::default()
+        ..every_message_asks()
     });
     let mut last = String::new();
     for pass in 1..=12 {
@@ -1251,7 +1816,7 @@ fn as_the_user_a_message_still_counts_because_agent_hud_knows_its_own_words() {
         enabled: true,
         as_user: true,
         limit: Some(1),
-        ..Default::default()
+        ..every_message_asks()
     });
     world.send(("claude", CLAUDE), CODEX, "Review this");
     world.transcripts.prompt(CODEX, "x1", "Review this");
@@ -1260,13 +1825,13 @@ fn as_the_user_a_message_still_counts_because_agent_hud_knows_its_own_words() {
 }
 
 #[test]
-fn get_message_follows_the_turn_and_returns_the_whole_answer_once_it_ended() {
+fn an_answer_follows_the_turn_and_is_read_whole_once_it_ended() {
     let mut world = World::on();
     world.transcripts.prompt(CODEX, "x0", "Earlier work");
     world.transcripts.reply(CODEX, "x0", "Earlier answer");
     let sent = world.send(("claude", CLAUDE), CODEX, "Review this");
     let id = sent["id"].clone();
-    assert_eq!(world.get(&id)["state"], "queued");
+    assert_eq!(world.read(&id)["state"], "queued");
     let delivered = world.codex.0.lock().unwrap()[0].text.clone();
     world.transcripts.prompt(CODEX, "x1", &delivered);
     world.transcripts.reply(CODEX, "x1", "Looking");
@@ -1275,22 +1840,21 @@ fn get_message_follows_the_turn_and_returns_the_whole_answer_once_it_ended() {
         CODEX,
         json!({"turnId":"x1","turnStartedAt":"2026-10-22T01:00:00Z","endedAt":null}),
     );
-    let running = world.get(&id);
+    let running = world.read(&id);
     assert_eq!(running["state"], "started");
     assert_eq!(running["answer"], Value::Null);
     let long = "Two nits: rename the flag and add a test.\n".repeat(3000);
     world.transcripts.reply(CODEX, "x1", &long);
     world.live(CODEX, json!({"turnId":"x1","turnStartedAt":"2026-10-22T01:00:00Z","endedAt":"2026-10-22T01:02:00Z"}));
-    let done = world.get(&id);
+    let done = world.read(&id);
     assert_eq!(done["state"], "done");
     assert_eq!(done["answer"], json!(long), "whole, not cut");
-    assert_eq!(done["to"]["sessionId"], CODEX);
     assert_eq!(done["endedAt"], "2026-10-22T01:02:00Z");
     // Read again later, after the session went on to other turns: the same answer.
     world.transcripts.prompt(CODEX, "x2", "Something else");
     world.transcripts.reply(CODEX, "x2", "Other answer");
     world.live(CODEX, json!({"turnId":"x2","turnStartedAt":"2026-10-22T01:05:00Z","endedAt":"2026-10-22T01:06:00Z"}));
-    assert_eq!(world.get(&id)["answer"], json!(long));
+    assert_eq!(world.read(&id)["answer"], json!(long));
 }
 
 #[test]
@@ -1299,7 +1863,7 @@ fn a_message_sent_as_the_user_is_found_by_its_words() {
         enabled: true,
         as_user: true,
         limit: Some(10),
-        ..Default::default()
+        ..every_message_asks()
     });
     world.transcripts.prompt(CODEX, "x0", "Ship it");
     world
@@ -1309,18 +1873,12 @@ fn a_message_sent_as_the_user_is_found_by_its_words() {
     world.transcripts.prompt(CODEX, "x1", "Ship it");
     world.transcripts.reply(CODEX, "x1", "Shipped");
     world.live(CODEX, json!({"turnId":"x1","turnStartedAt":"2026-10-22T01:00:00Z","endedAt":"2026-10-22T01:01:00Z"}));
-    let done = world.get(&sent["id"]);
+    let done = world.read(&sent["id"]);
     assert_eq!(done["state"], "done");
     assert_eq!(
         done["answer"], "Shipped",
         "the one after the send, not the earlier same words"
     );
-}
-
-#[test]
-fn an_unknown_message_id_says_so() {
-    let mut world = World::on();
-    assert_eq!(world.get(&json!("m-000000000000"))["state"], "unknown");
 }
 
 #[test]
@@ -1348,11 +1906,9 @@ fn start_session_opens_in_the_callers_project_and_its_first_answer_is_read_like_
     world.snapshot["sessions"].as_array_mut().unwrap().push(json!({"id":STARTED,"source":"claude","title":"Suite","state":"idle","parentId":null,"liveFacts":{"turnId":"s1","turnStartedAt":"2026-10-22T01:00:00Z","endedAt":"2026-10-22T01:03:00Z"}}));
     world.transcripts.prompt(STARTED, "s1", &first);
     world.transcripts.reply(STARTED, "s1", "All 312 tests pass");
-    let done = world.get(&id);
+    let done = world.read(&id);
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["answer"], "All 312 tests pass");
-    assert_eq!(done["to"]["sessionId"], STARTED);
-    assert_eq!(done["kind"], "start");
 }
 
 #[test]
@@ -1361,7 +1917,7 @@ fn start_session_takes_only_an_offered_folder() {
     let refused = world.call(
         Some(("claude", CLAUDE)),
         "start_session",
-        json!({"client":"codex","folder":"/etc","text":"Look around"}),
+        json!({"client":"claude","folder":"/etc","text":"Look around"}),
     );
     assert_eq!(refused["state"], "refused");
     assert!(
@@ -1377,7 +1933,7 @@ fn words_sent_as_the_user_never_start_a_session_with_a_slash_command() {
         enabled: true,
         as_user: true,
         limit: Some(10),
-        ..Default::default()
+        ..every_message_asks()
     });
     let refused = world.call(
         Some(("claude", CLAUDE)),
@@ -1475,7 +2031,7 @@ fn every_pass_flies_the_plane_and_a_refusal_drops_it() {
         enabled: true,
         as_user: false,
         limit: Some(1),
-        ..Default::default()
+        ..every_message_asks()
     });
     world.send(("claude", CLAUDE), CODEX, "Review this");
     // Codex's turn began with that message: its reply would be pass 2, over the limit.
@@ -1558,6 +2114,144 @@ fn a_new_session_appears_before_it_catches() {
     );
 }
 
+#[test]
+fn the_window_offers_only_agents_that_are_turned_on() {
+    let mut world = World::new(Preferences::default());
+    let project = world.fixture.home().join("project");
+    world.snapshot["sessions"].as_array_mut().unwrap().push(json!(
+        {"id":"cascade-1","source":"antigravity","title":"Plan the move","cwd":project,"state":"idle","parentId":null,"updatedAt":"2026-10-22T00:58:00Z","liveFacts":{}}
+    ));
+    let offered = |listing: &Value| {
+        let rows = listing["sessions"].as_array().unwrap().iter();
+        let starts = listing["starts"].as_array().unwrap().iter();
+        rows.chain(starts)
+            .map(|row| row["client"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let all = offered(&world.user_sessions());
+    assert!(
+        ["claude", "codex", "antigravity"]
+            .iter()
+            .all(|client| all.contains(*client)),
+        "{all:?}"
+    );
+    // Claude Code's own "Send messages" switch off.
+    world.snapshot["settings"]["claudeMessages"] = json!(false);
+    assert!(!offered(&world.user_sessions()).contains("claude"));
+    // Codex turned off in Agent HUD: not offered, and not sent to.
+    world.snapshot["providers"] = json!([{"id":"codex","enabled":false}]);
+    let left = offered(&world.user_sessions());
+    assert!(
+        !left.contains("codex") && left.contains("antigravity"),
+        "{left:?}"
+    );
+    let refused = world.user_send(
+        json!({"kind":"session","client":"codex","sessionId":CODEX}),
+        "Look at this",
+    );
+    assert_eq!(refused["state"], "refused");
+    assert!(flown(&world).is_empty());
+}
+
+#[test]
+fn the_window_offers_a_pi_session_only_while_it_is_open() {
+    let mut world = World::new(Preferences::default());
+    let project = world.fixture.home().join("project");
+    for id in ["pi:open", "pi:closed"] {
+        world.snapshot["sessions"].as_array_mut().unwrap().push(json!(
+            {"id":id,"source":"pi","title":id,"cwd":project,"state":"idle","parentId":null,"updatedAt":"2026-10-22T00:58:00Z","liveFacts":{}}
+        ));
+    }
+    // Agent HUD's observer in a running Pi holds the open one.
+    let observers = world
+        .fixture
+        .root
+        .join("client-receipts/hook-channel/observers");
+    std::fs::create_dir_all(&observers).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    std::fs::write(
+        observers.join("pi.json"),
+        json!({"client":"pi","at":now,"sessions":["open"],"pid":std::process::id()}).to_string(),
+    )
+    .unwrap();
+    let listing = world.user_sessions();
+    let pi = listing["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["client"] == "pi")
+        .map(|row| row["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(pi, ["pi:open"]);
+    // Pi is not installed here: no new Pi session is offered.
+    assert!(listing["starts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|start| start["client"] != "pi"));
+}
+
+#[test]
+fn the_window_offers_a_new_pi_or_opencode_session_where_installed() {
+    let mut world = World::new_with_commands(Preferences::default(), &[Provider::Pi]);
+    let listing = world.user_sessions();
+    let pi = listing["starts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|start| start["client"] == "pi")
+        .unwrap();
+    assert_eq!(pi["withoutFolder"], true);
+    assert!(listing["starts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|start| start["client"] != "opencode"));
+    // `start_session` starts none: its folders list leaves Pi out.
+    let mut world = World::new_with_commands(
+        Preferences {
+            enabled: true,
+            ..every_message_asks()
+        },
+        &[Provider::Pi, Provider::OpenCode],
+    );
+    let list = world.call(Some(("claude", CLAUDE)), "list_sessions", json!({}));
+    let folders = list["startFolders"].as_object().unwrap();
+    assert!(folders.contains_key("claude"), "{folders:?}");
+    assert!(!folders.contains_key("pi") && !folders.contains_key("opencode"));
+}
+
+#[test]
+fn the_persons_words_fly_from_the_bubble_once_they_go() {
+    let mut world = World::new(Preferences::default());
+    let sent = world.user_send(
+        json!({"kind":"session","client":"codex","sessionId":CODEX}),
+        "Look at this",
+    );
+    assert_ne!(sent["state"], "refused", "{sent}");
+    // Not a client the window sends to: nothing goes, nothing flies.
+    let refused = world.user_send(
+        json!({"kind":"session","client":"gemini","sessionId":OTHER}),
+        "Hi",
+    );
+    assert_eq!(refused["state"], "refused");
+    let started = world.user_send(
+        json!({"kind":"new","client":"claude","folder":""}),
+        "Run the whole suite",
+    );
+    assert_ne!(started["state"], "refused", "{started}");
+    assert_eq!(
+        flown(&world),
+        [
+            json!({"from":"person","to":"codex","fromLeft":false,"arrives":false,"falls":false}),
+            json!({"from":"person","to":"claude","fromLeft":false,"arrives":true,"falls":false}),
+        ]
+    );
+}
+
 // The same conversations read from a conversation store: no page is read.
 #[test]
 fn stored_a_deepseek_harness_answer_is_read_from_its_pages() {
@@ -1580,8 +2274,8 @@ fn stored_as_the_user_a_message_still_counts() {
     stored(as_the_user_a_message_still_counts_because_agent_hud_knows_its_own_words);
 }
 #[test]
-fn stored_get_message_follows_the_turn_and_returns_the_whole_answer_once_it_ended() {
-    stored(get_message_follows_the_turn_and_returns_the_whole_answer_once_it_ended);
+fn stored_an_answer_follows_the_turn_and_is_read_whole_once_it_ended() {
+    stored(an_answer_follows_the_turn_and_is_read_whole_once_it_ended);
 }
 #[test]
 fn stored_a_message_sent_as_the_user_is_found_by_its_words() {
@@ -1599,7 +2293,7 @@ fn a_stored_turn_that_ended_is_done_without_live_facts_even_inside_the_plugin_wr
         enabled: true,
         as_user: true,
         limit: Some(10),
-        ..Default::default()
+        ..every_message_asks()
     });
     world.check_in(QUIET);
     let sent = world.send(("codex", CODEX), QUIET, "Run the tests");
@@ -1607,7 +2301,7 @@ fn a_stored_turn_that_ended_is_done_without_live_facts_even_inside_the_plugin_wr
     let wrapped = "The agent-hud plugin sent a message:\nRun the tests\n\nThis is how Claude Code surfaces a prompt a plugin submits.";
     world.transcripts.prompt(QUIET, "q1", wrapped);
     world.transcripts.reply(QUIET, "q1", "Running");
-    assert_eq!(world.get(&sent["id"])["state"], "started");
+    assert_eq!(world.read(&sent["id"])["state"], "started");
     world.transcripts.reply(QUIET, "q1", "All green");
     let store = world.transcripts.store.clone().unwrap();
     let ended = world.transcripts.tick();
@@ -1624,7 +2318,7 @@ fn a_stored_turn_that_ended_is_done_without_live_facts_even_inside_the_plugin_wr
             }],
         })
         .unwrap();
-    let done = world.get(&sent["id"]);
+    let done = world.read(&sent["id"]);
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["answer"], "All green");
     assert_eq!(
@@ -1642,7 +2336,7 @@ fn a_caller_turn_the_store_has_not_caught_up_with_keeps_the_chain_counting() {
         enabled: true,
         as_user: false,
         limit: Some(2),
-        ..Default::default()
+        ..every_message_asks()
     });
     world
         .transcripts
@@ -1682,7 +2376,7 @@ fn a_plane_comes_back_only_once_the_answer_reads() {
         json!({"turnId":"3","turnStartedAt":at(sent + 190),"endedAt":at(sent + 1_864),"outcome":"completed"}),
     );
     world.maintain(sent + 5_000);
-    let got = world.get(&first["id"]);
+    let got = world.read(&first["id"]);
     assert!(got["answer"].is_null(), "no answer can be read: {got}");
     assert_eq!(flown(&world).len(), 1, "no plane back without an answer");
     // Once its reply reads (Harness's pages show it), the plane comes back once.
@@ -1695,7 +2389,7 @@ fn a_plane_comes_back_only_once_the_answer_reads() {
         flown(&world)[1..],
         [json!({"from":"deepseek","to":"claude","fromLeft":false,"arrives":false,"falls":false})]
     );
-    assert_eq!(world.get(&first["id"])["answer"], "Received.");
+    assert_eq!(world.read(&first["id"])["answer"], "Received.");
 }
 
 /// The message's own turn that ended with nothing to read is looked at for a
@@ -1741,8 +2435,8 @@ fn an_answer_that_never_reads_is_given_up_a_minute_after_its_own_turn() {
 
 /// A reply through send_message settles the message it answers: its plane is
 /// the one back (the end of the turn that sent it throws no second one), and
-/// the sender's get_message says it was replied to, by which message, without
-/// its words. The reply's last line is the short one.
+/// the journal names the reply that settled it. The reply's last line is the
+/// short one.
 #[test]
 fn a_reply_settles_the_message_it_answers_and_is_the_one_plane_back() {
     let mut world = World::on();
@@ -1751,7 +2445,7 @@ fn a_reply_settles_the_message_it_answers_and_is_the_one_plane_back() {
     let first = world.send(("claude", CLAUDE), QUIET, "Review this");
     let id = first["id"].as_str().unwrap().to_owned();
     let delivered = world.claude_words(QUIET, &id);
-    assert!(delivered.ends_with(&format!("Reply with agent-hud's MCP tool mcp__agent-hud__send_message, reply_to: {id}: your reply reaches the sender as a message. Without that tool, answer here: the sender can read this turn's last reply.")), "{delivered}");
+    assert!(delivered.ends_with(&format!("When you finish, reply with agent-hud's MCP tool mcp__agent-hud__send_message, reply_to: {id}, even if only to say done: your reply reaches the sender as a message.")), "{delivered}");
     world.transcripts.prompt(QUIET, "q1", &delivered);
     let reply = world.call(
         Some(("claude", QUIET)),
@@ -1762,12 +2456,10 @@ fn a_reply_settles_the_message_it_answers_and_is_the_one_plane_back() {
     assert_eq!(reply["pass"], 2);
     let reply_id = reply["id"].as_str().unwrap().to_owned();
     let words = world.claude_words(CLAUDE, &reply_id);
-    assert!(words.ends_with(&format!("This answers {id}. Only if more is needed, reply with agent-hud's MCP tool mcp__agent-hud__send_message, reply_to: {reply_id}.")), "{words}");
-    let original = world.get(&json!(id));
-    assert_eq!(original["state"], "replied", "{original}");
-    assert_eq!(original["reply"], reply_id);
-    assert!(original["answer"].is_null());
-    assert!(original["reason"].as_str().unwrap().contains(&reply_id));
+    // An answer ends the exchange: no reply line, so the two do not answer
+    // each other back and forth.
+    assert!(words.ends_with("\n\nLooks fine"), "{words}");
+    assert_eq!(world.replied_by(&id), Some(reply_id.clone()));
     world.live(
         QUIET,
         json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
@@ -1780,15 +2472,16 @@ fn a_reply_settles_the_message_it_answers_and_is_the_one_plane_back() {
         "one reply, one plane back"
     );
     // The turn's own answer reads too: done, and the reply is still named.
-    let original = world.get(&json!(id));
+    let original = world.read(&json!(id));
     assert_eq!(original["state"], "done", "{original}");
-    assert_eq!(original["reply"], reply_id);
+    assert_eq!(world.replied_by(&id), Some(reply_id));
 }
 
-/// reply_to with another recipient is no reply to the sender: the message
-/// it names stays open.
+/// reply_to with another recipient is no reply to the sender: the caller has
+/// named two destinations, so the call is refused and the message it names
+/// stays open.
 #[test]
-fn a_reply_sent_elsewhere_leaves_the_message_open() {
+fn a_reply_sent_elsewhere_is_refused_and_leaves_the_message_open() {
     let mut world = World::on();
     world.check_in(QUIET);
     let first = world.send(("claude", CLAUDE), QUIET, "Ask Codex");
@@ -1800,10 +2493,41 @@ fn a_reply_sent_elsewhere_leaves_the_message_open() {
         "send_message",
         json!({"to":CODEX,"text":"Claude asks","reply_to":id}),
     );
-    assert_eq!(onward["state"], "queued", "{onward}");
-    let original = world.get(&json!(id));
-    assert_ne!(original["state"], "replied", "{original}");
-    assert!(original["reply"].is_null());
+    assert_eq!(onward["state"], "refused", "{onward}");
+    let reason = onward["reason"].as_str().unwrap();
+    assert!(reason.contains(CODEX), "{reason}");
+    assert!(reason.contains(CLAUDE), "{reason}");
+    assert!(world.codex.0.lock().unwrap().is_empty());
+    assert_eq!(world.replied_by(&id), None);
+}
+
+#[test]
+fn a_reply_whose_to_names_another_session_is_refused_with_both_sessions() {
+    let mut world = World::on();
+    // Claude asks Codex; the message it must answer comes from Claude.
+    let first = world.send(("claude", CLAUDE), CODEX, "Review this");
+    assert_eq!(first["state"], "queued", "{first}");
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    // Codex answers that message but also names a third session as `to`.
+    let refused = world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"text":"Two nits","to":QUIET,"reply_to":first_id}),
+    );
+    assert_eq!(refused["state"], "refused", "{refused}");
+    let reason = refused["reason"].as_str().unwrap();
+    assert!(reason.contains(QUIET), "{reason}");
+    assert!(reason.contains(CLAUDE), "{reason}");
+    // Nothing went out for either reading of the call.
+    assert_eq!(world.codex.0.lock().unwrap().len(), 1);
+    assert!(!world.channel.join("prompts").join(QUIET).exists());
+    // Naming the sender is the reply it already means.
+    let answer = world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"text":"Two nits","to":CLAUDE,"reply_to":first_id}),
+    );
+    assert_eq!(answer["state"], "queued", "{answer}");
 }
 
 /// The owner's case, with the Harness log's tail refused (as Open refused
@@ -1841,10 +2565,8 @@ fn a_harness_reply_joins_its_chain_settles_the_message_and_flies_back_once() {
         &json!({"from":"deepseek","to":"claude","fromLeft":false,"arrives":false,"falls":false})
     );
     let words = world.claude_words(CLAUDE, &reply_id);
-    assert!(words.ends_with(&format!("This answers {first_id}. Only if more is needed, reply with agent-hud's MCP tool mcp__agent-hud__send_message, reply_to: {reply_id}.")), "{words}");
-    let original = world.get(&json!(first_id));
-    assert_eq!(original["state"], "replied", "{original}");
-    assert_eq!(original["reply"], reply_id);
+    assert!(words.ends_with("\n\nGot it"), "{words}");
+    assert_eq!(world.replied_by(&first_id), Some(reply_id.clone()));
     // The Harness turn ends: no second plane for the message the reply settled.
     let sent = 1_792_600_000_000i64;
     world.live(
@@ -1853,10 +2575,8 @@ fn a_harness_reply_joins_its_chain_settles_the_message_and_flies_back_once() {
     );
     world.maintain(sent + 5_000);
     assert_eq!(flown(&world).len(), 2, "out, and the reply back");
-    let original = world.get(&json!(first_id));
-    assert_eq!(original["state"], "replied", "{original}");
-    assert!(original["answer"].is_null());
-    assert!(original["reason"].as_str().unwrap().contains(&reply_id));
+    assert_eq!(world.replied_by(&first_id), Some(reply_id));
+    assert!(world.read(&json!(first_id))["answer"].is_null());
 }
 
 /// Sent as the user, the words carry no id: a Harness log read from its
@@ -1868,7 +2588,7 @@ fn as_the_user_a_harness_answer_is_the_one_after_the_send() {
         enabled: true,
         as_user: true,
         limit: Some(10),
-        ..Default::default()
+        ..every_message_asks()
     });
     world.harness();
     let sent = 1_792_600_000_000i64;
@@ -1890,11 +2610,11 @@ fn as_the_user_a_harness_answer_is_the_one_after_the_send() {
         HARNESS,
         json!({"turnId":"2","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 3_000)}),
     );
-    let done = world.get(&message["id"]);
+    let done = world.read(&message["id"]);
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["answer"], "Shipped");
     // Read again from the page the turn was found on, which holds both.
-    assert_eq!(world.get(&message["id"])["answer"], "Shipped");
+    assert_eq!(world.read(&message["id"])["answer"], "Shipped");
 }
 
 /// The last line names agent-hud's tool as each client names it, and stays
@@ -1910,11 +2630,11 @@ fn the_reply_line_names_the_tool_as_the_recipients_client_does() {
         words::compose(
             language,
             PromptForm::Labelled,
+            true,
             &from,
             client,
             "m-1",
             reply_to,
-            true,
             "Hi",
         )
         .lines()
@@ -1927,21 +2647,21 @@ fn the_reply_line_names_the_tool_as_the_recipients_client_does() {
     assert!(line(Language::En, "codex", None).contains("mcp__agent_hud__send_message"));
     assert_eq!(
         line(Language::En, "antigravity", None),
-        "Reply with agent-hud's send_message tool, reply_to: m-1: your reply reaches the sender as a message. Without that tool, answer here: the sender can read this turn's last reply."
+        "When you finish, reply with agent-hud's send_message tool, reply_to: m-1, even if only to say done: your reply reaches the sender as a message."
     );
     assert_eq!(
         line(Language::ZhHans, "deepseek", Some("m-0")),
-        "这是对 m-0 的回复。还需要再说时，用 agent-hud 的 MCP 工具 mcp__agent-hud__send_message 回复，reply_to: m-1。"
+        "做完后用 agent-hud 的 MCP 工具 mcp__agent-hud__send_message 回复，reply_to: m-1，只说一句“完成”也行；回复会作为一条消息送到发件方。"
     );
     assert_eq!(
         words::compose(
             Language::En,
             PromptForm::Own,
+            true,
             &from,
             "codex",
             "m-1",
             None,
-            true,
             "Hi"
         ),
         "Hi"
@@ -1965,50 +2685,64 @@ fn a_message_from_grok_bot_pi_or_opencode_names_that_client_in_the_sender_label(
         let message = words::compose(
             Language::En,
             PromptForm::Labelled,
+            true,
             &from,
             "codex",
             "m-1",
             None,
-            false,
             "Check the release notes.",
         );
         assert_eq!(
             message.lines().next(),
-            Some(format!("[Agent HUD · from {name} · Paired · m-1]").as_str())
+            Some(
+                format!("[Agent HUD · from {name} · Paired · m-1 · sender {client}:paired]")
+                    .as_str()
+            )
         );
     }
 }
 
-/// A sender that reads the answer itself leaves out the reply hint: the last
-/// line asks the recipient to answer in its turn and names no tool.
+/// Every message asks the recipient to reply with send_message, which brings
+/// the reply back as a message of its own: no tool reads an answer, and no
+/// argument leaves the request out.
 #[test]
-fn without_the_reply_hint_the_recipient_is_asked_to_answer_in_its_turn() {
+fn every_message_asks_for_a_reply_with_send_message_and_no_tool_reads_answers() {
     let from = Party {
         client: "claude".into(),
         session_id: CLAUDE.into(),
         title: None,
     };
-    let line = |language, reply_to| {
-        let words = words::compose(
+    let line = |language| {
+        words::compose(
             language,
             PromptForm::Labelled,
+            true,
             &from,
             "codex",
             "m-1",
-            reply_to,
-            false,
+            None,
             "Hi",
-        );
-        assert!(!words.contains("send_message"), "{words}");
-        words.lines().last().unwrap().to_owned()
+        )
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned()
     };
     assert_eq!(
-        line(Language::En, None),
-        "Answer here: the sender reads this turn's last reply, so send nothing back."
+        line(Language::En),
+        "When you finish, reply with agent-hud's MCP tool mcp__agent_hud__send_message, reply_to: m-1, even if only to say done: your reply reaches the sender as a message."
     );
-    assert_eq!(line(Language::ZhHans, Some("m-0")), "这是对 m-0 的回复。");
-    let tools = Messaging::tools(true).to_string();
-    assert_eq!(tools.matches("\"reply_hint\"").count(), 2);
+    assert_eq!(
+        line(Language::ZhHans),
+        "做完后用 agent-hud 的 MCP 工具 mcp__agent_hud__send_message 回复，reply_to: m-1，只说一句“完成”也行；回复会作为一条消息送到发件方。"
+    );
+    let tools = Messaging::tools(&Preferences {
+        enabled: true,
+        ..every_message_asks()
+    })
+    .to_string();
+    assert!(!tools.contains("reply_hint"), "{tools}");
+    assert!(!tools.contains("get_message"), "{tools}");
 }
 
 /// Open decodes a compressed log from its start, 2 MiB a look, with one
@@ -2057,11 +2791,14 @@ fn harness_answers_come_back_through_open_s_pending_pages() {
         [back.clone(), back],
         "both, in one round"
     );
+    // Neither answered with a reply: each is owed its follow-up a minute on.
+    assert!(world.messaging.waiting());
+    world.maintain(sent + 65_000);
     assert!(!world.messaging.waiting());
     // Read in turn, each read starting the decoder over for its own log.
     for _ in 0..2 {
-        assert_eq!(world.get(&json!(one))["answer"], "Ported.");
-        assert_eq!(world.get(&json!(two))["answer"], "Written.");
+        assert_eq!(world.read(&json!(one))["answer"], "Ported.");
+        assert_eq!(world.read(&json!(two))["answer"], "Written.");
     }
     // A page Open never gets to (past the looks one read takes) is not
     // read: no answer, and not done with none.
@@ -2070,7 +2807,7 @@ fn harness_answers_come_back_through_open_s_pending_pages() {
         .decode
         .store(1_000, AtomicOrdering::SeqCst);
     let calls = world.transcripts.calls.load(AtomicOrdering::SeqCst);
-    let got = world.get(&json!(one));
+    let got = world.read(&json!(one));
     assert!(got["answer"].is_null(), "{got}");
     assert_ne!(got["state"], "done", "{got}");
     let looks = world.transcripts.calls.load(AtomicOrdering::SeqCst) - calls;
@@ -2116,7 +2853,7 @@ fn a_turn_harness_starts_by_itself_ends_the_message_s_turn() {
         HARNESS,
         json!({"turnId":"3","turnStartedAt":at(sent + 60_000),"endedAt":at(sent + 61_000)}),
     );
-    let done = world.get(&json!(id));
+    let done = world.read(&json!(id));
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["answer"], "Started it on port 5173.");
     world.maintain(sent + 65_000);
@@ -2137,7 +2874,7 @@ fn a_harness_session_the_user_spoke_to_starts_a_new_chain() {
             enabled: true,
             as_user: false,
             limit: Some(1),
-            ..Default::default()
+            ..every_message_asks()
         });
         world.harness();
         world.check_in(QUIET);
@@ -2169,7 +2906,7 @@ fn a_harness_session_the_user_spoke_to_starts_a_new_chain() {
 }
 
 /// A reply answered in plain text flies nothing back: those words reach no
-/// one. get_message on the reply still reads them.
+/// one, though they read in the session's own turn.
 #[test]
 fn a_plain_answer_to_a_reply_flies_nothing_back() {
     let mut world = World::on();
@@ -2199,7 +2936,7 @@ fn a_plain_answer_to_a_reply_flies_nothing_back() {
     world.maintain(sent + 15_000);
     assert_eq!(flown(&world).len(), 2, "no third plane");
     assert!(!world.messaging.waiting(), "settled");
-    let read = world.get(&json!(reply_id));
+    let read = world.read(&json!(reply_id));
     assert_eq!(read["state"], "done", "{read}");
     assert_eq!(read["answer"], "Fixed both, thanks.");
 }
@@ -2220,11 +2957,11 @@ fn an_antigravity_answer_flies_back_once_the_store_reads_it() {
     let words = words::compose(
         Language::En,
         PromptForm::Labelled,
+        true,
         &party(&world.snapshot, "claude", CLAUDE),
         "antigravity",
         &id,
         None,
-        true,
         "Plan the opening shot",
     );
     world.antigravity_facts(vec![
@@ -2242,6 +2979,7 @@ fn an_antigravity_answer_flies_back_once_the_store_reads_it() {
             kind: FeedKind::Text,
             text: "A runner's wrist, the watch face lit.".into(),
             at_ms: Some(sent + 3_000),
+            detail: None,
         }),
         Fact::TurnEnded {
             turn: "step-5".into(),
@@ -2261,7 +2999,7 @@ fn an_antigravity_answer_flies_back_once_the_store_reads_it() {
             json!({"from":"antigravity","to":"claude","fromLeft":false,"arrives":false,"falls":false})
         ]
     );
-    let done = world.get(&json!(id));
+    let done = world.read(&json!(id));
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["answer"], "A runner's wrist, the watch face lit.");
 }
@@ -2292,11 +3030,11 @@ fn an_antigravity_answer_the_store_cannot_tie_to_the_message_flies_only_its_repl
     let words = words::compose(
         Language::En,
         PromptForm::Labelled,
+        true,
         &party(&world.snapshot, "claude", CLAUDE),
         "antigravity",
         &id,
         None,
-        true,
         "Got your message",
     );
     let item = |turn: &str, id: &str, order: u64, role: Role, text: &str| {
@@ -2308,6 +3046,7 @@ fn an_antigravity_answer_the_store_cannot_tie_to_the_message_flies_only_its_repl
             kind: FeedKind::Text,
             text: text.into(),
             at_ms: Some(sent + order as i64),
+            detail: None,
         })
     };
     world.antigravity_facts(vec![
@@ -2344,7 +3083,7 @@ fn an_antigravity_answer_the_store_cannot_tie_to_the_message_flies_only_its_repl
         1,
         "no plane for an answer that cannot be read"
     );
-    assert!(world.get(&json!(id))["answer"].is_null());
+    assert!(world.read(&json!(id))["answer"].is_null());
     assert!(world.messaging.waiting(), "not given up either");
     let reply = world.call(
         Some(("antigravity", ANTIGRAVITY)),
@@ -2354,7 +3093,19 @@ fn an_antigravity_answer_the_store_cannot_tie_to_the_message_flies_only_its_repl
     assert_eq!(reply["state"], "queued", "{reply}");
     assert_eq!(flown(&world).len(), 2);
     assert_eq!(flown(&world)[1]["from"], "antigravity");
-    assert_eq!(world.get(&json!(id))["state"], "replied");
+    assert_eq!(
+        world.replied_by(&id),
+        reply["id"].as_str().map(str::to_owned)
+    );
+}
+
+/// The choices most tests here start from: every labelled message asks for
+/// a reply, as with "Ask for replies only when needed" off.
+fn every_message_asks() -> Preferences {
+    Preferences {
+        replies: Replies::Always,
+        ..Default::default()
+    }
 }
 
 impl Preferences {
@@ -2363,6 +3114,12 @@ impl Preferences {
         json!({
             "agentMessages": self.enabled,
             "agentMessagesAsUser": self.as_user,
+            "agentMessagesReplies": match self.replies {
+                Replies::Never => "never",
+                Replies::WhenNeeded => "whenNeeded",
+                Replies::Always => "always",
+            },
+            "agentMessagesSteerOnOwn": self.steer_on_own,
             "agentMessagesLimit": self.limit,
             "claudeMessages": self.claude,
             "deepseekMessages": self.deepseek,
@@ -2371,9 +3128,9 @@ impl Preferences {
 }
 
 #[test]
-fn an_answer_a_later_turn_hides_is_still_given() {
-    // OpenCode is read only through its latest turn: once the next one ends,
-    // get_message gives the answer that was thrown back.
+fn an_answer_whose_turn_ended_while_the_next_runs_still_flies_back() {
+    // OpenCode is read only through its latest turn: live facts that name
+    // the message as the turn that ended are final while the next one runs.
     let mut world = World::on();
     let session = "opencode:ses_a1b2";
     world.snapshot["sessions"].as_array_mut().unwrap().push(json!(
@@ -2391,15 +3148,10 @@ fn an_answer_a_later_turn_hides_is_still_given() {
     );
     world.maintain(now + 4_000);
     assert_eq!(flown(&world).len(), 2, "sent and back");
-    world.state(session, "idle");
-    world.live(
-        session,
-        json!({"turnId":"t2","turnStartedAt":at(now + 5_000),"endedAt":at(now + 9_000),"message":"Something else."}),
-    );
-    let got = world.get(&json!(id));
-    assert_eq!(got["state"], "done", "{got}");
-    assert_eq!(got["answer"], "Ported.");
-    assert_eq!(got["endedAt"], at(now + 3_000));
+    // Answered with no reply: settled once its follow-up went a minute on.
+    assert!(world.messaging.waiting(), "a follow-up is owed");
+    world.maintain(now + 64_000);
+    assert!(!world.messaging.waiting(), "settled");
 }
 
 /// The row list_sessions gives for a session.
@@ -2433,7 +3185,7 @@ fn a_steer_goes_into_the_codex_turn_in_progress_marked_as_such_and_counts_as_a_p
     );
     assert_eq!(
         sent.text.lines().next().unwrap(),
-        format!("[Agent HUD · from Claude Code · Fix the login · {id} · into your current turn]")
+        format!("[Agent HUD · from Claude Code · Fix the login · {id} · sender {CLAUDE} · into your current turn]")
     );
     assert!(sent.text.contains("Stop: the API is v2 now, not v1."));
     // queue, or no delivery at all, is the queue as before.
@@ -2452,13 +3204,13 @@ fn a_steer_goes_into_the_codex_turn_in_progress_marked_as_such_and_counts_as_a_p
 /// A steer's answer is that of the turn it went into, which began before the
 /// send, whether its words carry Agent HUD's label or go as the user's.
 #[test]
-fn get_message_reads_a_steers_answer_from_the_turn_it_went_into() {
+fn a_steers_answer_is_read_from_the_turn_it_went_into() {
     for as_user in [false, true] {
         let mut world = World::new(Preferences {
             enabled: true,
             as_user,
             limit: Some(10),
-            ..Default::default()
+            ..every_message_asks()
         });
         let turn = "turn-in-progress";
         world
@@ -2478,20 +3230,20 @@ fn get_message_reads_a_steers_answer_from_the_turn_it_went_into() {
         let delivered = world.codex.0.lock().unwrap().last().unwrap().text.clone();
         world.transcripts.steered(CODEX, turn, &delivered);
         world.transcripts.reply(CODEX, turn, "Switched to v2");
-        let running = world.get(&sent["id"]);
+        let running = world.read(&sent["id"]);
         assert_eq!(running["state"], "started", "as the user: {as_user}");
         world.live(
             CODEX,
             json!({"turnId":turn,"turnStartedAt":"2026-10-21T16:00:00Z","endedAt":"2026-10-21T16:40:00Z"}),
         );
-        let done = world.get(&sent["id"]);
+        let done = world.read(&sent["id"]);
         assert_eq!(done["state"], "done", "as the user: {as_user}: {done}");
         assert_eq!(done["answer"], "Switched to v2");
     }
 }
 #[test]
-fn stored_get_message_reads_a_steers_answer_from_the_turn_it_went_into() {
-    stored(get_message_reads_a_steers_answer_from_the_turn_it_went_into);
+fn stored_a_steers_answer_is_read_from_the_turn_it_went_into() {
+    stored(a_steers_answer_is_read_from_the_turn_it_went_into);
 }
 
 #[test]
@@ -2558,4 +3310,488 @@ fn list_sessions_says_a_running_codex_with_its_thread_open_can_be_steered() {
         .contains("a steer goes into it"));
 }
 
+#[test]
+fn a_codex_whose_app_answers_no_steer_is_not_offered_one_and_the_refusal_says_queue() {
+    let mut world = World::on();
+    world.state(CODEX, "running");
+    let locks = world.fixture.home().join(".codex/thread-writer-locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let lock = std::fs::File::create(locks.join(format!("{CODEX}.lock"))).unwrap();
+    lock.lock().unwrap();
+    world.codex.2.store(true, AtomicOrdering::SeqCst);
+    let codex = listed(&mut world, CODEX);
+    assert_eq!(codex["steerable"], false, "{codex}");
+    assert!(codex["steerReason"]
+        .as_str()
+        .unwrap()
+        .contains("does not take a steer"));
+    let answer = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":CODEX,"text":"Stop: the API is v2 now.","delivery":"steer"}),
+    );
+    assert_eq!(answer["state"], "refused", "{answer}");
+    let reason = answer["reason"].as_str().unwrap();
+    assert!(reason.contains("delivery queue"), "{reason}");
+    assert!(!reason.contains("socket"), "{reason}");
+}
+
+#[test]
+fn open_codex_thread_outside_snapshot_is_listed_and_cached() {
+    let mut world = World::on();
+    let old = "01a10000-0000-7000-8000-000000000001";
+    let locks = world.fixture.home().join(".codex/thread-writer-locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let lock = std::fs::File::create(locks.join(format!("{old}.lock"))).unwrap();
+    lock.lock().unwrap();
+    world.transcripts.sessions.lock().unwrap().insert(
+        old.into(),
+        json!({
+            "id": old,
+            "source": "codex",
+            "title": "Older desktop thread",
+            "cwd": world.fixture.home().join("project"),
+            "state": "idle",
+            "parentId": null,
+            "updatedAt": "2026-10-01T00:00:00Z",
+        }),
+    );
+
+    let list = world.call(Some(("claude", CLAUDE)), "list_sessions", json!({}));
+    assert!(list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == old && row["client"] == "codex"));
+    assert_eq!(world.transcripts.calls.load(AtomicOrdering::SeqCst), 1);
+    let _ = world.call(Some(("claude", CLAUDE)), "list_sessions", json!({}));
+    assert_eq!(
+        world.transcripts.calls.load(AtomicOrdering::SeqCst),
+        1,
+        "repeated list_sessions reuses cached open-thread scan and session_detail"
+    );
+}
+
+#[test]
+fn reply_to_unindexed_codex_sender_requires_live_non_archived_root_thread() {
+    let mut world = World::on();
+    let work_live = "01a10000-0000-7000-8000-000000000002";
+    let work_gone = "01a10000-0000-7000-8000-000000000003";
+    let work_archived = "01a10000-0000-7000-8000-000000000004";
+    let work_sub = "01a10000-0000-7000-8000-000000000005";
+    world.check_in(CLAUDE);
+
+    // Keep live writer locks for `work_live` and `work_archived`, then archive `work_archived`.
+    let locks = world.fixture.home().join(".codex/thread-writer-locks");
+    let archived_dir = world.fixture.home().join(".codex/archived_sessions");
+    std::fs::create_dir_all(&locks).unwrap();
+    std::fs::create_dir_all(&archived_dir).unwrap();
+    let lock_live = std::fs::File::create(locks.join(format!("{work_live}.lock"))).unwrap();
+    lock_live.lock().unwrap();
+    let lock_arch = std::fs::File::create(locks.join(format!("{work_archived}.lock"))).unwrap();
+    lock_arch.lock().unwrap();
+    std::fs::write(
+        archived_dir.join(format!("rollout-2026-{work_archived}.jsonl")),
+        "{}\n",
+    )
+    .unwrap();
+    // `work_sub` is indexed as a sub-agent (parentId non-null).
+    world.transcripts.sessions.lock().unwrap().insert(
+        work_sub.into(),
+        json!({
+            "id": work_sub,
+            "source": "codex",
+            "title": "Sub-agent",
+            "parentId": CODEX,
+            "state": "idle",
+        }),
+    );
+
+    // Live, non-archived unindexed Codex sender: reply succeeds.
+    let m_live = world.send(("codex", work_live), CLAUDE, "Hi from live Work");
+    let reply_live = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"reply_to": m_live["id"], "text": "Reply to live"}),
+    );
+    assert_eq!(reply_live["delivered"], true, "{reply_live}");
+
+    // Deleted / unindexed thread with no lock or rollout: reply is refused.
+    let m_gone = world.send(("codex", work_gone), CLAUDE, "Hi before delete");
+    let reply_gone = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"reply_to": m_gone["id"], "text": "Reply to deleted"}),
+    );
+    assert_eq!(reply_gone["delivered"], false, "{reply_gone}");
+
+    // Archived thread: reply is refused even if a writer lock remains.
+    let m_arch = world.send(("codex", work_archived), CLAUDE, "Hi before archive");
+    let reply_arch = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"reply_to": m_arch["id"], "text": "Reply to archived"}),
+    );
+    assert_eq!(reply_arch["delivered"], false, "{reply_arch}");
+
+    // Indexed archived thread (`archived: true` from session_detail): reply is refused.
+    let work_detail_arch = "01a10000-0000-7000-8000-000000000006";
+    world.transcripts.sessions.lock().unwrap().insert(
+        work_detail_arch.into(),
+        json!({
+            "id": work_detail_arch,
+            "source": "codex",
+            "title": "Archived in index",
+            "parentId": null,
+            "archived": true,
+            "state": "idle",
+        }),
+    );
+    let m_detail_arch = world.send(("codex", work_detail_arch), CLAUDE, "Hi");
+    let reply_detail_arch = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"reply_to": m_detail_arch["id"], "text": "Should refuse"}),
+    );
+    assert_eq!(reply_detail_arch["delivered"], false, "{reply_detail_arch}");
+
+    // Sub-agent sender in session_detail: reply is refused (never falls through to fallback).
+    let m_sub = world.send(("codex", work_sub), CLAUDE, "Hi from sub");
+    let reply_sub = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"reply_to": m_sub["id"], "text": "Should refuse sub"}),
+    );
+    assert_eq!(reply_sub["delivered"], false, "{reply_sub}");
+}
+
+mod calls;
+mod flying;
 mod models;
+mod steer;
+
+/// The follow-up the journal kept for message `id`, and the words it carried
+/// into the Claude Code session `session`.
+fn follow_up_of(world: &mut World, id: &str) -> Vec<Message> {
+    world
+        .messaging
+        .journal
+        .messages()
+        .filter(|m| m.follows.as_deref() == Some(id))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_turn_that_ends_without_the_asked_reply_is_followed_up_once_and_the_reply_settles_it() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let sent = 1_792_600_000_000i64;
+    let first = world.send(("claude", CLAUDE), QUIET, "Fix the retry loop");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    world.transcripts.reply(QUIET, "q1", "Fixed it.");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
+    );
+    world.maintain(sent + 5_000);
+    assert!(
+        follow_up_of(&mut world, &id).is_empty(),
+        "not before a minute"
+    );
+    assert!(world.messaging.waiting(), "a follow-up is owed");
+    world.maintain(sent + 30_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+    world.maintain(sent + 65_000);
+    let follow_ups = follow_up_of(&mut world, &id);
+    assert_eq!(follow_ups.len(), 1);
+    let follow_up = &follow_ups[0];
+    assert_eq!(follow_up.state, "queued");
+    assert_eq!(follow_up.count, 1, "no pass of its own");
+    let words = world.claude_words(QUIET, &follow_up.id);
+    assert_eq!(
+        words,
+        format!("[Agent HUD · follow-up · {} · re {id}]\n\nYour turn on {id} ended without a reply, and its sender is waiting for one. Reply now with agent-hud's MCP tool mcp__agent-hud__send_message, reply_to: {id}: what you did, even if only that it is done, or what is left and why.", follow_up.id)
+    );
+    // Once only.
+    world.maintain(sent + 120_000);
+    assert_eq!(follow_up_of(&mut world, &id).len(), 1);
+    assert!(!world.messaging.waiting());
+    // The follow-up began the recipient's next turn; its reply names the
+    // message and settles it, counted as a reply to it would be.
+    world.transcripts.prompt(QUIET, "q2", &words);
+    let reply = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"text":"Done: the loop stops after three tries.","reply_to":id}),
+    );
+    assert_eq!(reply["state"], "queued", "{reply}");
+    assert_eq!(reply["pass"], 2);
+    assert_eq!(
+        world.replied_by(&id),
+        reply["id"].as_str().map(str::to_owned)
+    );
+}
+
+/// A turn that ended long before maintenance saw it, as while messages were
+/// off, is let go: no follow-up days late, and nothing waits on it.
+#[test]
+fn a_turn_that_ended_long_ago_is_not_followed_up_late() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let sent = 1_792_600_000_000i64;
+    let first = world.send(("claude", CLAUDE), QUIET, "Fix the retry loop");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    world.transcripts.reply(QUIET, "q1", "Fixed it.");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
+    );
+    // Seen ended in time, then no look until two days on.
+    world.maintain(sent + 5_000);
+    assert!(world.messaging.waiting(), "a follow-up is owed");
+    world.maintain(sent + 2 * 86_400_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+    assert!(world.messaging.journal.find(&id).unwrap().followed);
+    assert!(!world.messaging.waiting());
+    // Seen first only past the latest a follow-up may go.
+    let second = world.send(("claude", CLAUDE), QUIET, "And the timeout");
+    let id = second["id"].as_str().unwrap().to_owned();
+    let later = sent + 3 * 86_400_000;
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q2", &delivered);
+    world.transcripts.reply(QUIET, "q2", "Done.");
+    world.live(
+        QUIET,
+        json!({"turnId":"q2","turnStartedAt":at(later + 1_000),"endedAt":at(later + 4_000)}),
+    );
+    world.maintain(later + 4_000 + FOLLOW_UP_LATEST_MS + 1_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+    assert!(!world.messaging.waiting());
+}
+
+/// With messages into Claude Code turned off, the follow-up owed one of its
+/// sessions is let go, not kept to send when the switch comes back on.
+#[test]
+fn a_follow_up_into_a_client_turned_off_is_let_go() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let sent = 1_792_600_000_000i64;
+    let first = world.send(("claude", CLAUDE), QUIET, "Fix the retry loop");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    world.transcripts.reply(QUIET, "q1", "Fixed it.");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
+    );
+    world.maintain(sent + 5_000);
+    world.snapshot["settings"] = Preferences {
+        enabled: true,
+        claude: false,
+        ..every_message_asks()
+    }
+    .settings();
+    world.maintain(sent + 65_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+    assert!(!world.messaging.waiting());
+    world.snapshot["settings"] = Preferences {
+        enabled: true,
+        ..every_message_asks()
+    }
+    .settings();
+    world.maintain(sent + 70_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+}
+
+#[test]
+fn a_reply_to_the_follow_up_itself_settles_the_message_it_follows_up() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let sent = 1_792_600_000_000i64;
+    let first = world.send(("claude", CLAUDE), QUIET, "Fix the retry loop");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    world.transcripts.reply(QUIET, "q1", "Fixed it.");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
+    );
+    world.maintain(sent + 5_000);
+    world.maintain(sent + 65_000);
+    let follow_up = follow_up_of(&mut world, &id).remove(0);
+    let reply = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"text":"Done.","reply_to":follow_up.id}),
+    );
+    assert_eq!(reply["state"], "queued", "{reply}");
+    assert_eq!(
+        world.replied_by(&id),
+        reply["id"].as_str().map(str::to_owned)
+    );
+}
+
+#[test]
+fn a_message_answered_with_a_reply_or_that_asked_for_none_is_not_followed_up() {
+    // Answered with a reply in its own turn.
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let sent = 1_792_600_000_000i64;
+    let first = world.send(("claude", CLAUDE), QUIET, "Review this");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"text":"Looks fine","reply_to":id}),
+    );
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
+    );
+    world.maintain(sent + 5_000);
+    world.maintain(sent + 120_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+    // With "Ask for replies" When needed, one sent without
+    // require_reply asks for nothing, so nothing is owed.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        ..Default::default()
+    });
+    world.check_in(QUIET);
+    let first = world.send(("claude", CLAUDE), QUIET, "FYI: the build is green");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.transcripts.prompt(QUIET, "q1", &delivered);
+    world.transcripts.reply(QUIET, "q1", "Noted.");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":at(sent + 4_000)}),
+    );
+    world.maintain(sent + 5_000);
+    world.maintain(sent + 120_000);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+}
+
+#[test]
+fn a_codex_turn_still_running_ten_minutes_on_gets_one_check_steered_in_then_a_follow_up() {
+    let mut world = World::on();
+    let sent = 1_792_600_000_000i64;
+    let first = world.send(("claude", CLAUDE), CODEX, "Port the parser");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+    world.state(CODEX, "running");
+    world.live(
+        CODEX,
+        json!({"turnId":"c1","turnStartedAt":at(sent + 1_000),"endedAt":null,"prompt":delivered}),
+    );
+    world.maintain(sent + RUNNING_CHECK_MS - 1_000);
+    assert!(
+        follow_up_of(&mut world, &id).is_empty(),
+        "not before ten minutes"
+    );
+    world.maintain(sent + RUNNING_CHECK_MS);
+    let checks = follow_up_of(&mut world, &id);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].state, "steered");
+    let steer = world.codex.0.lock().unwrap().last().unwrap().clone();
+    assert_eq!(steer.operation, Operation::Steer);
+    assert_eq!(
+        steer.text,
+        format!("[Agent HUD · follow-up · {} · re {id} · into your current turn]\n\nThe sender of {id} is waiting for your reply. Go on with the work; when you finish, reply with agent-hud's MCP tool mcp__agent_hud__send_message, reply_to: {id}, even if only to say done. Send no reply to this check itself.", checks[0].id)
+    );
+    world.maintain(sent + 2 * RUNNING_CHECK_MS);
+    assert_eq!(follow_up_of(&mut world, &id).len(), 1, "one check");
+    // The turn ends with no reply: the follow-up is queued a minute on.
+    let ended = sent + 2 * RUNNING_CHECK_MS;
+    world.transcripts.prompt(CODEX, "c1", &delivered);
+    world.transcripts.reply(CODEX, "c1", "Ported.");
+    world.state(CODEX, "idle");
+    world.live(
+        CODEX,
+        json!({"turnId":"c1","turnStartedAt":at(sent + 1_000),"endedAt":at(ended),"prompt":delivered}),
+    );
+    world.maintain(ended + 1_000);
+    world.maintain(ended + 61_000);
+    let both = follow_up_of(&mut world, &id);
+    assert_eq!(both.len(), 2, "{both:?}");
+    let queued = world.codex.0.lock().unwrap().last().unwrap().clone();
+    assert_eq!(queued.operation, Operation::Enqueue);
+    assert!(
+        queued.text.contains("ended without a reply"),
+        "{}",
+        queued.text
+    );
+}
+
+#[test]
+fn a_claude_session_takes_no_steered_check_only_the_follow_up() {
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let sent = 1_792_600_000_000i64;
+    let first = world.send(("claude", CLAUDE), QUIET, "Fix the retry loop");
+    let id = first["id"].as_str().unwrap().to_owned();
+    let delivered = world.claude_words(QUIET, &id);
+    world.state(QUIET, "running");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(sent + 1_000),"endedAt":null,"prompt":delivered}),
+    );
+    world.maintain(sent + 2 * RUNNING_CHECK_MS);
+    assert!(follow_up_of(&mut world, &id).is_empty());
+}
+
+#[test]
+fn the_follow_up_reads_in_the_app_language() {
+    let words = words::follow_up(Language::ZhHans, "claude", "m-2", "m-1", false);
+    assert!(
+        words.starts_with("[Agent HUD · 追问 · m-2 · 关于 m-1]\n\n你处理 m-1 的这一轮结束了"),
+        "{words}"
+    );
+    assert!(words.contains("mcp__agent-hud__send_message"), "{words}");
+    let check = words::follow_up(Language::ZhHans, "codex", "m-2", "m-1", true);
+    assert!(
+        check.starts_with("[Agent HUD · 追问 · m-2 · 关于 m-1 · 插入你当前这一轮]"),
+        "{check}"
+    );
+}
+
+/// Sent as the user, a message has no reply line, so it is owed no
+/// follow-up, unless the sender asked with require_reply: then it is labelled.
+#[test]
+fn words_sent_as_the_user_ask_nothing_unless_the_sender_asked() {
+    let mut world = World::new(Preferences {
+        enabled: true,
+        as_user: true,
+        replies: Replies::Always,
+        ..Default::default()
+    });
+    let plain = world.send(("claude", CLAUDE), CODEX, "Ship it");
+    let kept = world
+        .messaging
+        .journal
+        .find(plain["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(kept.form, PromptForm::Own);
+    assert!(!kept.asked);
+    let asked = world.call(
+        Some(("claude", CLAUDE)),
+        "send_message",
+        json!({"to":CODEX,"text":"Ship it","require_reply":true}),
+    );
+    let kept = world
+        .messaging
+        .journal
+        .find(asked["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(kept.form, PromptForm::Labelled);
+    assert!(kept.asked);
+}

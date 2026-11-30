@@ -106,6 +106,42 @@ fn approve_automatically_never_answers_a_hermes_request() {
         .is_ok());
 }
 
+/// Upstream 0.7 lets an agent's own switch win over the switch for every
+/// agent (`autoApproveOn`, `1e489fa3`): a client turned on by itself is
+/// approved while the main switch is off. That way in is held to the same
+/// limits (ticket 93): Hermes turned on by its own switch is still
+/// answered by hand, and a marked request of a client turned on by itself
+/// still takes no decision.
+#[test]
+fn a_client_turned_on_by_itself_is_held_to_the_same_limits() {
+    let own = json!({"autoApprove": false,
+        "autoApproveOn": ["hermes", "codex", "codex-desktop"]});
+    let rule = AutoApprove::from_settings(&own);
+    assert!(rule.approves("codex", Some("codex-desktop")), "it is on");
+    for client in [None, Some("hermes")] {
+        assert!(!rule.approves("hermes", client), "{client:?}");
+    }
+    let requests = Requests::default();
+    requests.apply_settings(&own);
+    assert!(!requests.auto_approves("hermes", Some("hermes")));
+    let hermes = requests
+        .register_native_held("hermes:1".into(), permission("hermes", None), 1_000)
+        .unwrap();
+    assert!(hermes.response.try_recv().is_err(), "Hermes was answered");
+    let card = permission("codex", Some("codex-desktop"));
+    allowed(&requests, "plain", &card, 1_000);
+    let mut marked = card;
+    marked["unreachable"] = json!(WHY);
+    let ticket = requests
+        .register_native("marked".into(), marked, 1_000)
+        .unwrap();
+    assert!(
+        ticket.response.try_recv().is_err(),
+        "a marked one was decided"
+    );
+    assert_eq!(shown(&requests), ["hermes:1", "marked"]);
+}
+
 /// Which agents are answered by hand is their own descriptor's word:
 /// Hermes's, and no other agent's.
 #[test]

@@ -6,6 +6,8 @@ use agent_hud_platform::delivery::PromptForm;
 
 mod delivery;
 pub use delivery::*;
+mod follow_up;
+pub use follow_up::*;
 mod models;
 pub use models::*;
 mod steer;
@@ -50,21 +52,20 @@ fn reply_tool(language: Language, client: &str) -> String {
 
 /// The words delivered. Labelled: a first line naming the sender and the
 /// message, the text, and a last line saying how to reply: with send_message
-/// and reply_to first, as the recipient's client names that tool, so the
-/// reply comes back as a message; a plain answer, which the sender reads with
-/// get_message, only without the tool. A reply's last line is shorter, so two
-/// agents do not thank each other back and forth. Without the reply hint, the
-/// sender asked to read the answer itself: the last line says to answer in the
-/// turn and send nothing back. As the user's own: the text alone.
-#[allow(clippy::too_many_arguments)]
+/// and reply_to, as the recipient's client names that tool, so the reply comes
+/// back as a message; the sender reads nothing else. The line has no
+/// condition in it: asked, the recipient always answers when it finishes,
+/// even if only to say done, so the sender never waits on a judgement call.
+/// Without `ask`, the last line is left out: the sender needs no reply. As
+/// the user's own: the text alone.
 pub fn compose(
     language: Language,
     form: PromptForm,
+    ask: bool,
     from: &Party,
     to_client: &str,
     id: &str,
     reply_to: Option<&str>,
-    reply_hint: bool,
     text: &str,
 ) -> String {
     if form == PromptForm::Own {
@@ -91,29 +92,16 @@ pub fn compose(
     let tool = reply_tool(language, to_client);
     let sender = client(&from.client);
     // The title last: it is the sender's text, and may hold braces.
-    let (label, footer) = match reply_to {
-        None => {
-            (
-                tr_in(language, "[Agent HUD · from {{client}}{{title}} · {{id}}]"),
-                if reply_hint {
-                    tr_in(language, "Reply with {{tool}}, reply_to: {{id}}: your reply reaches the sender as a message. Without that tool, answer here: the sender can read this turn's last reply.")
-                } else {
-                    tr_in(language, "Answer here: the sender reads this turn's last reply, so send nothing back.")
-                },
-            )
-        }
-        Some(_) => (
-            tr_in(
-                language,
-                "[Agent HUD · from {{client}}{{title}} · {{id}} · re {{parent}}]",
-            ),
-            if reply_hint {
-                tr_in(language, "This answers {{parent}}. Only if more is needed, reply with {{tool}}, reply_to: {{id}}.")
-            } else {
-                tr_in(language, "This answers {{parent}}.")
-            },
+    let label = match reply_to {
+        None => tr_in(language, "[Agent HUD · from {{client}}{{title}} · {{id}}]"),
+        Some(_) => tr_in(
+            language,
+            "[Agent HUD · from {{client}}{{title}} · {{id}} · re {{parent}}]",
         ),
     };
+    // One line, no condition in it: asked, the recipient always answers, a
+    // reply as well as a first message.
+    let footer = tr_in(language, "When you finish, reply with {{tool}}, reply_to: {{id}}, even if only to say done: your reply reaches the sender as a message.");
     let parent = reply_to.unwrap_or_default();
     let label = fill(
         &label,
@@ -124,6 +112,18 @@ pub fn compose(
             ("title", &title),
         ],
     );
+    let label = if from.session_id.is_empty() {
+        label
+    } else {
+        let sender = fill(
+            &tr_in(language, "sender {{session}}"),
+            &[("session", &from.session_id.as_str())],
+        );
+        label.replacen(&format!(" · {id}"), &format!(" · {id} · {sender}"), 1)
+    };
+    if !ask {
+        return format!("{label}\n\n{text}");
+    }
     let footer = fill(
         &footer,
         &[("tool", &tool), ("id", &id), ("parent", &parent)],
@@ -182,6 +182,17 @@ pub fn unknown_reply(language: Language, id: &str) -> String {
         &[("id", &id)],
     )
 }
+/// `to` and `reply_to` name different sessions: say both, and how to mean
+/// one of them.
+pub fn conflicting_targets(language: Language, to: &str, sender: &str) -> String {
+    fill(
+        &tr_in(
+            language,
+            "to {{to}} and the sender of the reply_to message, {{sender}}, are different sessions. Leave to out to answer the sender, or send a separate message to {{to}} without reply_to.",
+        ),
+        &[("to", &to), ("sender", &sender)],
+    )
+}
 pub fn limit(language: Language, limit: u32) -> String {
     fill(
         &tr_in(language, "These agents have passed messages {{limit}} times in a row; waiting for the user to take a look. A word the user types in any session of the chain starts the count again."),
@@ -191,6 +202,17 @@ pub fn limit(language: Language, limit: u32) -> String {
 pub fn cannot_start(language: Language, which: &str) -> String {
     fill(
         &tr_in(language, "Agent HUD cannot start a {{client}} session on this computer: its command line was not found, or there is no folder to start in."),
+        &[("client", &client(which))],
+    )
+}
+/// The person turned the agent off in Agent HUD: the clipboard window offers
+/// it nothing.
+pub fn client_off(language: Language, which: &str) -> String {
+    fill(
+        &tr_in(
+            language,
+            "{{client}} is turned off in Agent HUD (Settings → Agents).",
+        ),
         &[("client", &client(which))],
     )
 }
@@ -210,20 +232,8 @@ pub fn folder(language: Language, folder: &str, folders: &[String]) -> String {
     };
     fill(&text, &[("list", &list), ("folder", &folder)])
 }
-pub fn unknown_message(language: Language) -> String {
-    tr_in(
-        language,
-        "No message has this id (messages are kept for a week).",
-    )
-}
 /// Harness has no command line that starts a session: Agent HUD's plugin in
 /// a running Harness does it.
 pub fn deepseek_cannot_start(language: Language) -> String {
     tr_in(language, "Agent HUD cannot start a DeepSeek Harness session now: install Agent HUD's DeepSeek Harness plugin in Settings → Agents, and open DeepSeek Harness.")
-}
-pub fn replied(language: Language, reply: &str) -> String {
-    fill(
-        &tr_in(language, "They answered with message {{reply}}; it comes to your session as a new turn once you are idle."),
-        &[("reply", &reply)],
-    )
 }

@@ -136,7 +136,9 @@ impl Shared {
         let view = self.view(model, pending, now);
         #[cfg(test)]
         (self.shows).fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        if let Some(waiter) = self.requests.register_native(id.clone(), view, now) {
+        // Held: a gateway can go out of reach, and the hold is what ends
+        // its card then (`Requests::register_native_held`).
+        if let Some(waiter) = self.requests.register_native_held(id.clone(), view, now) {
             model.waiters.insert(id, waiter);
         }
     }

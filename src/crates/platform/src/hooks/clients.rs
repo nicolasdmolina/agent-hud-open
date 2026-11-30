@@ -33,25 +33,34 @@ fn launches(source: &str, os: agent_hud_agents::Os) -> bool {
     agent_hud_agents::hooks::hooks_by_id(source)
         .is_some_and(|hooks| hooks.launch.on(os).value().is_some())
 }
+/// Whether Agent HUD puts `source`'s hooks in on `os`. Where it does not, a
+/// client that takes messages through its hooks cannot take one there (Open #89).
+pub fn launches_on(source: &str, os: agent_hud_agents::Os) -> bool {
+    launches(source, os)
+}
 /// Whether Agent HUD puts `source`'s hooks in on this operating system. Where
 /// it does not, a client that takes messages through its hooks cannot take
 /// one here (Open #89).
 pub fn launches_here(source: &str) -> bool {
     launches(source, crate::os::OS)
 }
-/// This operating system's name as people read it.
-pub fn system_name() -> &'static str {
-    match crate::os::OS {
+/// An operating system's name as people read it.
+pub fn os_name(os: agent_hud_agents::Os) -> &'static str {
+    match os {
         agent_hud_agents::Os::MacOs => "macOS",
         agent_hud_agents::Os::Windows => "Windows",
         agent_hud_agents::Os::Linux => "Linux",
     }
 }
+/// This operating system's name as people read it.
+pub fn system_name() -> &'static str {
+    os_name(crate::os::OS)
+}
 /// Why a client found here has no hooks: Agent HUD does not put them in on
-/// this system yet. Said in Settings, so its sessions never look like a
-/// setup the person got wrong (Open #115).
-fn unsupported_notice(source: &str) -> String {
-    let system = system_name();
+/// `os` yet. Shared by Settings and delivery capabilities so every surface
+/// uses the same localized notice (Open #115).
+pub(crate) fn unsupported_notice_on(source: &str, os: agent_hud_agents::Os) -> String {
+    let system = os_name(os);
     if crate::delivery::Provider::parse(source).is_some_and(|p| p.uses_hook_channel()) {
         tr!("Agent HUD doesn't put this client's hooks in on {{system}} yet, so its sessions can send agent messages but can't take them.", system = system)
     } else {
@@ -60,6 +69,9 @@ fn unsupported_notice(source: &str) -> String {
             system = system
         )
     }
+}
+fn unsupported_notice(source: &str) -> String {
+    unsupported_notice_on(source, crate::os::OS)
 }
 /// Whether the client reports its sessions through an observer plugin.
 fn observed(source: &str) -> bool {
@@ -227,9 +239,12 @@ impl Clients {
                     }
                 }
             }
-            if !known && !hooked && agent_hud_agents::hooks::hooks_by_id(&source).is_some() {
-                self.rows
-                    .push(json!({"source":source,"installed":false,"active":false,
+            if !known
+                && !hooked
+                && agent_hud_agents::hooks::hooks_by_id(&source)
+                    .is_some_and(|hooks| !hooks.all_flags().is_empty())
+            {
+                self.rows.push(json!({"source":source,"installed":false,
                     "unsupported":true,"notice":unsupported_notice(&source)}));
                 continue;
             }
@@ -240,9 +255,8 @@ impl Clients {
                         .then(|| agent_hud_agents::hooks::setup_step(&source))
                         .flatten()
                 });
-                self.rows.push(
-                    json!({"source":source,"installed":installed,"active":false,"notice":notice}),
-                );
+                self.rows
+                    .push(json!({"source":source,"installed":installed,"notice":notice}));
             }
         }
     }
@@ -405,5 +419,36 @@ mod tests {
         assert!(error.starts_with("copilot: "), "{error}");
         assert!(clients.opted_in().is_empty());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_client_with_no_hooks_is_never_marked_unsupported() {
+        use super::{Clients, InstallContext};
+        use std::{collections::HashMap, fs};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        fs::create_dir_all(home.join(".dsh")).unwrap(); // plain directory
+        fs::write(home.join(".dsh/settings.yaml"), "{}").unwrap();
+        let executable = temp.path().join("fixed hook owner");
+        fs::write(&executable, "fixture only").unwrap();
+        let context = InstallContext {
+            home,
+            environment: HashMap::new(),
+            canonical_executable: Some(executable.clone()),
+            executable,
+        };
+        let discovered = super::found(&context);
+        assert!(
+            discovered.iter().any(|id| id == "deepseek"),
+            "fixture must discover DeepSeek Harness before checking rows: {discovered:?}"
+        );
+        let mut clients = Clients::default();
+        clients.delegate(context).unwrap();
+        let status = clients.status(true, true);
+        let rows = status["clients"].as_array().unwrap();
+        assert!(
+            !rows.iter().any(|row| row["source"] == "deepseek"),
+            "hookless DeepSeek Harness should not appear as unsupported: {rows:?}"
+        );
     }
 }

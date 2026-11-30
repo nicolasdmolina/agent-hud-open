@@ -1,9 +1,13 @@
 // "Let agents message each other" in Agent tools: agents message, start and
 // read other Claude Code, Codex, Antigravity and DeepSeek Harness sessions on
 // this computer through Agent HUD's MCP server. Off unless turned on. While
-// on: "Send as me", and how many passes in a row before the user takes a
-// look. A message waits until its session is idle, unless the user asks an
-// agent to steer it into a Codex session's turn in progress.
+// on: "Send as me", "Ask for replies" (never, when the sending agent says a
+// message needs one, or always), "Let agents decide when to steer", and
+// how many passes in a row before the user takes a look. A message waits until
+// its session is idle, unless it is steered into a Codex or DeepSeek Harness
+// session's turn in progress: when the user asks an agent to, or, with
+// "Let agents decide when to steer" on, when the agent corrects that turn's
+// work on its own.
 import { useState } from "react";
 import { toast } from "sonner";
 import type { Snapshot } from "@agent-hud/protocol";
@@ -44,6 +48,18 @@ export function AgentMessagesRow({
   const limits =
     limit !== null && !LIMITS.includes(limit) ? [...LIMITS, limit] : LIMITS;
   const asMe = t("Send as me");
+  const askForReplies = t("Ask for replies");
+  // Before the three choices, "Ask for replies only when needed" turned off
+  // meant every labelled message asked.
+  const replies =
+    settings.agentMessagesReplies ??
+    (settings.agentMessagesRequireReply === false ? "always" : "whenNeeded");
+  const repliesSubtitle = {
+    never: t("No message asks; answers stay in the other session."),
+    whenNeeded: t("The sending agent decides for each message."),
+    always: t("Every message but a reply asks."),
+  }[replies];
+  const steerOnOwn = t("Let agents decide when to steer");
   return (
     <>
       <ToolSwitchRow
@@ -69,6 +85,38 @@ export function AgentMessagesRow({
             checked={asUser}
             disabled={pending}
             onCheckedChange={(value) => set("agentMessagesAsUser", value)}
+          />
+        </Row>
+        <Row title={askForReplies} subtitle={repliesSubtitle}>
+          <Menu
+            label={askForReplies}
+            value={replies}
+            disabled={pending}
+            change={(value) => set("agentMessagesReplies", value)}
+            options={[
+              ["never", t("Don't ask")],
+              ["whenNeeded", t("Only when needed")],
+              ["always", t("Always ask")],
+            ]}
+          />
+        </Row>
+        {/* Off unless turned on: an agent then interrupts another session's
+         * turn with no one asked, so it carries the caution tag too. */}
+        <Row
+          title={
+            <>
+              {steerOnOwn} <Pill tone="orange">{t("Caution")}</Pill>
+            </>
+          }
+          subtitle={t(
+            "Agents then interrupt each other's turns without asking you, to correct work in progress.",
+          )}
+        >
+          <Switch
+            aria-label={steerOnOwn}
+            checked={settings.agentMessagesSteerOnOwn === true}
+            disabled={pending}
+            onCheckedChange={(value) => set("agentMessagesSteerOnOwn", value)}
           />
         </Row>
         <Row

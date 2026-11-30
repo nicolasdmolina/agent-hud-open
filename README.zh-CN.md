@@ -13,13 +13,13 @@
 
 <p align="center">
   <a href="#安装"><img src="docs/badges/macos.svg" alt="macOS 14+" height="22"></a>
-  <a href="#跨平台一套核心"><img src="docs/badges/windows-linux.svg" alt="Windows 与 Linux 预览" height="22"></a>
+  <a href="#跨平台一套核心"><img src="docs/badges/windows-linux.svg" alt="Windows，以及 Linux 预览" height="22"></a>
   <a href="docs/platform-architecture.md"><img src="docs/badges/rust-tauri.svg" alt="Rust 与 Tauri 2" height="22"></a>
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="Apache-2.0 许可证" height="22"></a>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://agenthud.app">官网</a> · <a href="https://discord.gg/cpTPDgWwXR">Discord</a> · <a href="#社区">微信群</a> · <a href="#支持的-agent">支持的 agent</a> · <a href="#文档">文档</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://agenthud.app">官网</a> · <a href="https://discord.gg/cpTPDgWwXR">Discord</a> · <a href="#社区">微信群</a> · <a href="#支持的-agent">支持的 agent</a> · <a href="#常见问题">常见问题</a> · <a href="#文档">文档</a>
 </p>
 
 <p align="center">
@@ -57,7 +57,7 @@ npx @agenthud/install
 
 - **光晕**：每个 agent 一种颜色，按它用量最高的那项额度：已用不足 70% 为绿色，达到 70% 为黄色，达到 90% 为红色；额度耗尽前会提醒你。有 agent 在工作时，光晕动得更快。
 - **悬停**：额度及其重置时间或消耗速率、余额、过去 24 小时的 Token，以及会话，等你处理的排在最前。
-- **请求**：批准、拒绝、总是允许，回答 agent 的提问，都在 HUD 上完成，Claude 桌面版里的提问也一样。Agent HUD 从不替你做决定：你没处理的请求，10 分钟后交还 agent。
+- **请求**：批准、拒绝、总是允许，还有 agent 的任何提问，都可以直接在 HUD 上完成，Claude 桌面版里的提问也一样。打开「自动批准」后，Agent HUD 会直接通过权限请求。
 - **跳转**：一键回到会话所在的线程、标签页或终端窗格。
 
 **两种形态。** 每块屏幕各用一种：有刘海的屏幕默认是刘海，其余默认是简约。
@@ -107,7 +107,7 @@ Claude Code 写完一段改动，可以请一个 Codex 会话审一遍，Codex �
 
 - **只传消息，不交出会话**：过去的只有 agent 写下的那条消息，会话本身留在原处。同一个项目里，项目本身就成了它们共同的上下文，对方自己去读代码。
 - **十二款 agent**：Claude Code、Codex、Antigravity、DeepSeek Harness、Cursor、TRAE、WorkBuddy、ZCode、Qoder、Kimi Code、Pi 与 OpenCode 彼此都能传话，也能新开 Claude Code、Codex、Antigravity 或 DeepSeek Harness 会话。
-- **不打断工作**：消息等对方空闲才送达。只有你明确要求时，agent 才会把消息插进 Codex 会话正在进行的一轮。
+- **默认排队**：消息等对方空闲才送达。只有你明确要求时，agent 才会把消息插进 Codex 或 DeepSeek Harness 会话正在进行的一轮。
 - **六款受限**：Cursor、TRAE、WorkBuddy、ZCode、Qoder 与 Kimi Code 只在它们的一轮结束时接收，空闲的会话要等你在那里再发起一轮才收得到。除 WorkBuddy 外，一轮里连续接收的次数也有上限。
 
 怎样开启和使用，见[使用文档](https://agenthud.app/docs/zh/mcp/messaging/)。
@@ -184,7 +184,7 @@ Agent HUD 基于 Tauri 2 构建：Rust 核心、React 界面，每个操作系�
 
 - **一套核心。** 读取 agent 的记录、统计 Token、计算额度、价格与会话，都只在 Rust 里做一次，每个系统的结果完全一致。窗口只负责显示核心算好的内容。
 - **每个系统各有自己的文件。** 路径、进程、凭据、回调与窗口，每个系统各写一份；改进 Windows 或 Linux，不会碰到共享代码。
-- **macOS 已可用，Windows 与 Linux 处于预览。** 两者都能从本仓库源码构建，每次发布也附带未签名的测试安装包。Linux 版尚未在真机桌面上试过；还缺的部分见[即将推出](#即将推出)。
+- **macOS 与 Windows 已可用，Linux 处于预览。** 三者都能从本仓库源码构建，每次发布也附带 Windows 与 Linux 的未签名安装包。Linux 版尚未在真机桌面上试过；还缺的部分见[即将推出](#即将推出)。
 - **iPhone 与 Apple Watch 可与 Mac 或 Windows 电脑配对。** Agent HUD Remote 经由 iCloud 同步，所以暂时只在 macOS 上提供；配对 Windows 电脑时，手机在同一局域网内连接。
 
 ## Agent HUD Remote
@@ -196,7 +196,7 @@ Agent HUD 基于 Tauri 2 构建：Rust 核心、React 界面，每个操作系�
 iPhone 和发行版在同一个网络里，不订阅也能在 iPhone 与 Apple Watch 上看到 Mac 上的额度、Token 统计与会话。Remote 再加上：
 
 - **任何网络**：额度、Token 统计与会话，出门在外也看得到。
-- **对话**：阅读 Claude Code、Codex、Antigravity 与 DeepSeek Harness 的会话，并向 Claude Code 与 Codex 发送消息。
+- **对话**：阅读 Claude Code、Codex、Antigravity 与 DeepSeek Harness 的会话，并向 Claude Code、Codex 与 Antigravity 发送消息。
 - **决定**：允许或拒绝一次工具调用，回答提问，批准计划。
 - **手腕上**：说出的想法成为 Mac 上的新会话，回复回到你的手表。
 - **提醒与实时活动**：iPhone 与 Apple Watch 上的提醒，以及锁定屏幕和灵动岛上运行中的会话。
@@ -208,7 +208,7 @@ iPhone 和发行版在同一个网络里，不订阅也能在 iPhone 与 Apple W
 | 主屏幕、锁定屏幕与待机显示的小组件 | ✓ | — |
 | 多台 Mac | ✓ | ✓ |
 | 对话 | ★ | ★ |
-| 给 Claude Code 与 Codex 发消息 | ★ | ★ |
+| 给 Claude Code、Codex 与 Antigravity 发消息 | ★ | ★ |
 | 一条笔记变成新会话 | ★ | ★ |
 | 工具调用、提问与计划 | ★ | ★ |
 | 提醒 | ★ | ★ |
@@ -220,7 +220,7 @@ iPhone 和发行版在同一个网络里，不订阅也能在 iPhone 与 Apple W
 
 ## 即将推出
 
-- **Windows 与 Linux 结束预览。** [欢迎参与](CONTRIBUTING.md)。
+- **Linux 结束预览。** [欢迎参与](CONTRIBUTING.md)。
 - **支持更多 agent**，不止下面表格里的 27 款。
 - **按 Token 计费的 API**：用 API 密钥付费的账户，也能看到用量、花费与余额，和订阅的额度放在一起。
 - **UI 提示词模板。** 现成的提示词，一次就把 HUD 改成你想要的样子。
@@ -244,7 +244,7 @@ iPhone 和发行版在同一个网络里，不订阅也能在 iPhone 与 Apple W
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Claude&nbsp;Code** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Codex** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **DeepSeek&nbsp;Harness** | ✓ | 余额 | ✓ | ✓ | ✓ | ✓ |  | ✓ | ✓ |
+| **DeepSeek&nbsp;Harness** | ✓ | 余额 | ✓ | ✓ | ✓ | ✓ | 窗口 | ✓ | ✓ |
 | **Antigravity** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Cursor** | ✓ | ✓ | ✓ |  |  | ✓ | ✓ |  | 受限 |
 | **Grok&nbsp;CLI** | ✓ | ✓ | ✓ |  |  | ✓ |  |  |  |
@@ -272,12 +272,12 @@ iPhone 和发行版在同一个网络里，不订阅也能在 iPhone 与 Apple W
 
 互发消息标着**受限**的，消息只在这一轮结束时送到：空闲的会话收不到，要等你在那里再发起一轮。
 
-另外还读取 **GLM Coding Plan**、**OpenCode Go**、**MiniMax** 与 **火山方舟** 的套餐额度。Qoder 包括 Qoder CN 与 QoderWork，TRAE 包括 TRAE CN，Devin 包括 CLI 与 Devin Desktop。Codex CLI 的批准需先在 Codex 中信任回调（Codex 桌面版不需要），DeepSeek Harness 的批准和提问需先安装 Agent HUD 插件（设置 → 智能体插件），Copilot 的批准与额度分别在设置中打开。Qoder、WorkBuddy 与 TRAE 的额度需先在 Agent HUD 自己的窗口里登录厂商网站。TRAE 不提供 Token，只显示会话；打开它的全局 Hooks 后才会运行 Agent HUD 的回调。Qoder 只在使用你自己密钥的模型、或设置了 `QODER_EXPOSE_TOKEN_USAGE` 时记录 Token，逐轮明细也随之才有。一键回到终端窗格需要 iTerm2；Cursor 能回到云端 agent 的对话，本地对话只能打开它的文件夹。[互发消息](https://agenthud.app/docs/zh/mcp/messaging/)标为「受限」的 agent 只在自己的一轮结束时收消息，空闲时收不到，也不能被新开会话；只有交互式的 Qoder CLI 会话空闲时也收得到。OpenCode 2、Qoder CN 与 QoderWork 只收不发。Factory Droid 的额度需要 Factory API Key，Devin 的额度来自其 CLI 的本机缓存。Cursor 的 Token 需要 Cursor 3.27 或更新版本。Grok Bot 的 Bot 运行在 Cursor 的服务器上，由服务器给出每个 Bot 每天的 Token；已合并到 SuperGrok 的账户没有这项数据，只显示会话。Cursor 与 Grok Bot 登录同一账户时，Grok Bot 的周额度也从这些服务器读取；否则读取 Bot 自己的缓存，而 Bot 只在使用时刷新它。已合并到 SuperGrok 的账户由 Cursor 和 Grok Bot 共用一个周额度，Cursor 一栏按 Cursor 自己的显示读取它。
+另外还读取 **GLM Coding Plan**、**OpenCode Go**、**MiniMax** 与 **火山方舟** 的套餐额度。Qoder 包括 Qoder CN 与 QoderWork，TRAE 包括 TRAE CN，Devin 包括 CLI 与 Devin Desktop。Codex CLI 的批准需先在 Codex 中信任回调（Codex 桌面版不需要），DeepSeek Harness 的批准和提问需先安装 Agent HUD 插件（设置 → 智能体插件），Copilot 的批准与额度分别在设置中打开。Qoder、WorkBuddy 与 TRAE 的额度需先在 Agent HUD 自己的窗口里登录厂商网站。TRAE 不提供 Token，只显示会话；打开它的全局 Hooks 后才会运行 Agent HUD 的回调。Qoder 只在使用你自己密钥的模型、或设置了 `QODER_EXPOSE_TOKEN_USAGE` 时记录 Token，逐轮明细也随之才有。一键回到终端窗格需要 iTerm2；Cursor 能回到云端 agent 的对话，本地对话只能打开它的文件夹。DeepSeek Harness 的一键回到只把桌面版的窗口带到前面（macOS 与 Windows），还回不到具体会话；Windows 上的链接已带上会话，等 Harness 支持后就能直接打开。[互发消息](https://agenthud.app/docs/zh/mcp/messaging/)标为「受限」的 agent 只在自己的一轮结束时收消息，空闲时收不到，也不能被新开会话；只有交互式的 Qoder CLI 会话空闲时也收得到。OpenCode 2、Qoder CN 与 QoderWork 只收不发。Factory Droid 的额度需要 Factory API Key，Devin 的额度来自其 CLI 的本机缓存。Cursor 的 Token 需要 Cursor 3.27 或更新版本。Grok Bot 的 Bot 运行在 Cursor 的服务器上，由服务器给出每个 Bot 每天的 Token；已合并到 SuperGrok 的账户没有这项数据，只显示会话。Cursor 与 Grok Bot 登录同一账户时，Grok Bot 的周额度也从这些服务器读取；否则读取 Bot 自己的缓存，而 Bot 只在使用时刷新它。已合并到 SuperGrok 的账户由 Cursor 和 Grok Bot 共用一个周额度，Cursor 一栏按 Cursor 自己的显示读取它。
 
 ## 保护你的数据
 
 - **在你的电脑上读取**：各 agent 已经保存的记录。用量历史保存在本机的 SQLite 数据库中。
-- **向各厂商读取**：额度、余额，以及 Grok Bot 每天的 Token，使用 agent 现有的登录状态或已配置的密钥。任何一次读取都不会向模型发送消息。除了你自己在 Agent HUD 窗口里登录厂商网站的那次登录（只保存在这台电脑上），凭据不会被保存。
+- **向各厂商读取**：额度、余额，以及 Grok Bot 每天的 Token，使用 agent 现有的登录状态或已配置的密钥。任何一次读取都不会向模型发送消息。Agent HUD 只保存你亲手交给它的凭据：你在里面填写的 API 密钥，以及你在它自己的窗口里登录厂商网站的那次登录。两者都只留在这台电脑上，存放在只有你的用户账户能读的文件里。
 - **在你的电脑上写入**：agent 自己设置里的回调，用来接收请求与回复，只在客户端回调打开时存在；关闭即一并移除。
 - **上传**：从本仓库源码构建的应用不上传任何数据。
 - **在 iPhone 与 Apple Watch 上访问数据**，经由发行版：
@@ -327,6 +327,21 @@ pnpm run build:macos -- --bundle
 工作区结构、MCP 客户端配置与其他命令见[开发文档](docs/development.md)。代码放在哪里，按[贡献指南](CONTRIBUTING.md)：核心负责计算，界面只负责显示，每个系统的代码留在各自的文件里。
 
 </details>
+
+## 常见问题
+
+- **Claude Code 和 Codex 的额度还剩多少，什么时候重置？** 每项额度都在屏幕边缘，带已用比例和重置时间。 [Claude Code](https://agenthud.app/guides/how-to-check-claude-code-usage?lang=cn) · [Codex](https://agenthud.app/guides/how-to-check-codex-usage?lang=cn)
+- **Codex 额度为什么提前重置了？重置的时候能提醒我吗？** OpenAI 有时会提前重置额度。新读数确认重置后，Agent HUD 会提醒你。 [Codex 额度重置](https://agenthud.app/guides/codex-limit-reset?lang=cn)
+- **额度能撑到重置吗？** 每项额度都显示消耗速度，以及照这个速度什么时候用完。 [额度预测](https://agenthud.app/guides/quota-windows?lang=cn)
+- **能在 Mac 菜单栏或终端状态栏里看用量吗？** 菜单栏图标旁的数字是用得最多的那项，点开列出每项额度。 [菜单栏与状态栏](https://agenthud.app/guides/claude-code-codex-usage-menu-bar?lang=cn)
+- **能在 MacBook 刘海上显示 Claude Code 和 Codex 吗？** 能：光晕显示额度，回复和请求从刘海处展开。没有刘海也能用。 [刘海上的 HUD](https://agenthud.app/guides/claude-code-codex-mac-notch?lang=cn)
+- **Claude Code 或 Codex 跑完一轮，怎么提醒我？** HUD 上会弹出带着回复的提醒。指南里也写了两家自带的设置方法。 [Claude Code](https://agenthud.app/guides/claude-code-notifications-mac?lang=cn) · [Codex](https://agenthud.app/guides/codex-notifications-mac?lang=cn)
+- **不切回终端，能批准权限请求吗？** 工具调用、提问和 Claude Code 的计划，都可以在 HUD 上回应。 [批准请求](https://agenthud.app/guides/client-hooks?lang=cn)
+- **同时开了好几个会话，哪个在等我？** 面板列出你的会话，等你处理的排在最前。 [会话状态](https://agenthud.app/guides/checking-agent-status-on-mac?lang=cn)
+- **一个会话用了多少 Token，大概花了多少钱？** 统计按会话、轮次和模型计 Token，并按官方定价估算花费。 [Token 与花费](https://agenthud.app/guides/token-usage-and-cost?lang=cn)
+- **怎么用手机连上 Claude Code 或 Codex？** Agent HUD Remote 在 iPhone 和 Apple Watch 上读会话、发消息、回应请求。 [Agent HUD Remote](https://agenthud.app/guides/remote-sessions?lang=cn) · [几种办法对比](https://agenthud.app/guides/claude-code-from-phone-compared?lang=cn) · [官方远程连不上时](https://agenthud.app/guides/remote-control-not-working?lang=cn)
+- **能在手机上跟进 Antigravity 或 DeepSeek Harness 吗？** 能，各自支持到什么程度写在指南里。 [Antigravity](https://agenthud.app/guides/antigravity-on-iphone?lang=cn) · [DeepSeek Harness](https://agenthud.app/guides/deepseek-harness-on-iphone?lang=cn)
+- **Claude Code 和 Codex 能互相交接任务吗？** 通过内置的 MCP 服务，一个 agent 可以给另一个的会话发消息，或者开一个新会话。 [让 Claude Code 和 Codex 协作](https://agenthud.app/guides/claude-code-and-codex-together?lang=cn)
 
 ## 文档
 

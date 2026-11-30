@@ -246,6 +246,13 @@ pub trait Host {
     fn unseal_safe_storage(&self, _app: &str, _encrypted: &[u8]) -> Answer<String> {
         Answer::Unsupported
     }
+    /// The password an app keeps in the system's credential store under
+    /// `service` and `account`. The first read may ask the user to allow it,
+    /// and a refusal holds until Agent HUD restarts; `Unsupported` where this
+    /// OS's store is not read yet.
+    fn app_secret(&self, _service: &str, _account: &str) -> Answer<String> {
+        Answer::Unsupported
+    }
     /// The API credential the user saved in Agent HUD for this agent, if any.
     fn saved_credential(&self, agent: &str) -> Result<Option<Value>, String>;
     /// The session the user signed in with on `host` in Agent HUD's window
@@ -256,6 +263,12 @@ pub trait Host {
     /// Whether the user turned on a reading that needs their consent, by its
     /// setting key. Checked again during a reading, since it can change.
     fn consented(&self, setting: &str) -> bool;
+    /// How far the user lets Agent HUD go to read `agent`'s quota
+    /// (`quota_reading::SETTING`). Checked again during a reading, since it
+    /// can change; `Full`, as before the setting, unless the user chose.
+    fn quota_reading(&self, _agent: &str) -> super::QuotaReading {
+        super::QuotaReading::Full
+    }
     /// A JSON document over HTTPS, at most `MAX_BODY` long.
     fn http_json(&self, request: &HttpRequest) -> Result<Value, HttpFailure>;
     /// Rows of a read-only query on a client's SQLite database, waiting at

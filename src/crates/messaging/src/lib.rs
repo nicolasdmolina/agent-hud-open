@@ -1,24 +1,32 @@
 //! Agent messages: an agent session asks Agent HUD, through its MCP server, to
 //! send words into another Claude Code, Codex, Antigravity or DeepSeek Harness
 //! session on this computer, or to start one, in a model the user names or
-//! else the client's own, and later reads that session's answer. A tool group of its own, off until the user turns it on
+//! else the client's own. A call says only whether the words were handed
+//! over: an answer comes back when the other session sends one with
+//! `send_message`, as a turn of its own. A tool group of its own, off until the user turns it on
 //! (`Preferences`). Delivery goes through `agent_hud_platform::delivery`, the
-//! same way as a message typed into a session from the HUD. A call runs at
-//! once on the caller's thread, so nothing is sent after its caller stopped
-//! waiting.
+//! same way as a message typed into a session from the HUD. A call runs on
+//! the caller's thread and may outlast the relay's wait for it (Open #118):
+//! the relay names each sending call (`call`), asks what became of one whose
+//! answer never came (`call_result`), and a call it gave up on before it
+//! began sends nothing.
 //!
 //! The words are kept only while they are delivered: the journal keeps who sent
 //! what to whom, a fingerprint of the words and where the answer will be, and
 //! an answer is read again from the other session's transcript each time.
-mod answers;
+mod deliver;
+mod extra_cache;
+mod extras;
 mod flights;
-mod get;
+mod follow_up;
 mod journal;
 mod listing;
 mod models;
 mod outcome;
+mod pass;
 mod preferences;
 mod send;
+mod sent;
 mod snapshot;
 mod start;
 #[cfg(test)]
@@ -28,7 +36,8 @@ mod transcript;
 mod user;
 mod words;
 
-pub use preferences::{Preferences, DEFAULT_LIMIT};
+pub use deliver::{Delivered, Pending, Step};
+pub use preferences::{Preferences, Replies, DEFAULT_LIMIT};
 pub use transcript::{StoredTurn, Turns};
 pub use user::{UserTarget, USER_CLIENTS};
 
@@ -37,8 +46,12 @@ use agent_hud_platform::delivery::{
     self, DeliveryState, LocalClients, Operation, PromptForm, Provider, SendRequest, SessionStarts,
     SessionTarget, StartReceipt, StartRequest, CLAUDE_MESSAGES_OFF, DEEPSEEK_MESSAGES_OFF,
 };
-use flights::flight;
-pub use flights::Flight;
+use deliver::Prepared;
+use extra_cache::ExtraCache;
+pub use extra_cache::{QUERY_BUSY, QUERY_WAIT_MS};
+use extras::*;
+use flights::{flight, person_flight};
+pub use flights::{Flight, PERSON};
 use journal::{Journal, Kind, Message, Party};
 use outcome::*;
 use serde::Deserialize;
@@ -52,6 +65,52 @@ pub type Result<T> = std::result::Result<T, String>;
 /// How long after the message's own turn ended its answer is looked for, to
 /// throw its plane back: about twelve looks of the 5-second maintenance.
 const ANSWER_WAIT_MS: i64 = 60_000;
+
+/// What a sending call is told when the relay stopped waiting for it before
+/// it began.
+const GAVE_UP: &str = "The caller stopped waiting for this call; nothing was sent";
+/// How many given-up calls are remembered: far more than can wait at once.
+const GIVEN_UP_KEPT: usize = 256;
+
+/// What a sending call answered when it sent `message`, as it stands now.
+fn receipt(message: &Message) -> Value {
+    let mut answer = json!({
+        "state": message.state,
+        "reason": message.reason,
+    });
+    if message.kind == Kind::Start {
+        answer["sessionId"] = match message.to.session_id.as_str() {
+            "" => Value::Null,
+            session => session.into(),
+        };
+    }
+    answer
+}
+
+/// What a sending call tells its agent: `delivered` true once Agent HUD
+/// handed the words over (queued, steered, or a session started with them),
+/// with a reason when they still wait for the client to open the session,
+/// false with the reason when nothing was sent, null with the reason when the
+/// client may have taken them without saying so. A started session's id when
+/// known. When the other side answers is its own affair: nothing here waits
+/// for it or reads it.
+fn handed(result: Value) -> Value {
+    let delivered = match result["state"].as_str() {
+        Some("refused") => Value::Bool(false),
+        Some("uncertain") => Value::Null,
+        _ => Value::Bool(true),
+    };
+    let mut answer = json!({ "delivered": delivered });
+    // A queued message that waits for its client to open the session says
+    // so, as a refused or uncertain one says why (Open #154).
+    if !result["reason"].is_null() {
+        answer["reason"] = result["reason"].clone();
+    }
+    if !result["sessionId"].is_null() {
+        answer["sessionId"] = result["sessionId"].clone();
+    }
+    answer
+}
 
 /// The tag a phone's words start with. The owner's own instructions take it
 /// as the owner speaking, so no agent may start with it.
@@ -113,11 +172,20 @@ pub struct Messaging {
     /// The one owner of sends into sessions, shared with everything else on
     /// this computer that sends into them.
     clients: Arc<LocalClients>,
-    starts: SessionStarts,
+    starts: Arc<SessionStarts>,
     follow: Follow,
     fly: Fly,
-    /// Answers thrown back, for `get_message` once a client's next turn hides them.
-    answers: answers::Answers,
+    /// The relay's name for the sending call being answered, kept with the
+    /// message it sends.
+    calling: Option<String>,
+    /// Calls the relay asked about before they began: it stopped waiting and
+    /// told its agent nothing was sent, so they send nothing. Newest last.
+    given_up: std::collections::VecDeque<String>,
+    /// Cached `session_detail` lookups for live sessions outside the snapshot.
+    extra_cache: ExtraCache,
+    /// Deliveries under way with the lock let go: the relay's call, and the
+    /// session the words go into (none for a new one).
+    flying: Vec<(Option<String>, Option<(String, String)>)>,
 }
 
 impl Messaging {
@@ -134,50 +202,72 @@ impl Messaging {
             journal: Journal::load(directory.join("messaging/messages.json")),
             places,
             clients,
-            starts,
+            starts: Arc::new(starts),
             follow,
             fly,
-            answers: Default::default(),
+            calling: None,
+            given_up: Default::default(),
+            extra_cache: ExtraCache::default(),
+            flying: Vec::new(),
         }
     }
 
-    /// `host_tool`: one call from the relay.
-    pub fn call(&mut self, params: &Value, host: &Host<'_>, now: i64) -> Result<Value> {
+    fn answer(&mut self, params: &Value, host: &Host<'_>, now: i64) -> Result<Prepared> {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
         if !self.preferences.enabled {
-            return Ok(refused(&words::off(language(host.snapshot))));
+            return Ok(Prepared::Answer(refused(&words::off(language(
+                host.snapshot,
+            )))));
         }
-        // The sessions a message can go to, from this very snapshot.
-        self.clients.update_targets(sessions_targets(host.snapshot));
-        let caller = serde_json::from_value::<Caller>(params["caller"].clone())
-            .ok()
-            .map(|mut caller| {
-                if let Some(session_id) = find_in(host.snapshot, &caller.client, &caller.session_id)
-                    .and_then(|s| s["id"].as_str())
-                {
-                    caller.session_id = session_id.to_owned();
-                }
-                caller
-            });
+        let caller = serde_json::from_value::<Caller>(params["caller"].clone()).ok();
         let arguments = &params["arguments"];
-        match params["name"].as_str().unwrap_or("") {
-            "list_sessions" => Ok(self.list(caller.as_ref(), host)),
-            "list_models" => self.models(arguments),
-            "send_message" => {
-                let Some(caller) = caller else {
-                    return Ok(refused(&words::no_caller(language(host.snapshot))));
-                };
-                self.send(&caller, arguments, host, now)
+        let name = params["name"].as_str().unwrap_or("");
+        let call = params["call"].as_str().filter(|call| !call.is_empty());
+        // These two read only the journal, so they answer before live extras,
+        // whose lookups may wait on the application's data. The journal finds
+        // a sender by the same session under any of its id's spellings, so
+        // the caller needs no canonical id here.
+        if name == "call_result" {
+            return Ok(Prepared::Answer(
+                self.call_result(call.ok_or("call is required")?),
+            ));
+        }
+        if name == "list_sent_messages" {
+            return Ok(Prepared::Answer(self.sent(
+                caller.as_ref(),
+                arguments,
+                host,
+            )));
+        }
+        if let Some(call) = call.filter(|_| matches!(name, "send_message" | "start_session")) {
+            if self.given_up.iter().any(|given_up| given_up == call) {
+                return Err(GAVE_UP.into());
             }
-            "start_session" => {
-                let Some(caller) = caller else {
-                    return Ok(refused(&words::no_caller(language(host.snapshot))));
-                };
-                self.start(&caller, arguments, host, now)
+            // The same call again: what it sent the first time, sent once.
+            if let Some(message) = self.journal.by_call(call) {
+                return Ok(Prepared::Answer(receipt(message)));
             }
-            "get_message" => {
-                let id = arguments["id"].as_str().ok_or("id is required")?;
-                self.get(id, host, now)
+        }
+        let extras = self.live_extras(host);
+        self.sync_targets(host, &extras);
+        let caller = caller.map(|caller| self.canonical_caller(host.snapshot, &extras, caller));
+        match name {
+            "list_sessions" => Ok(Prepared::Answer(self.list(caller.as_ref(), host, &extras))),
+            "list_models" => self.models(arguments).map(Prepared::Answer),
+            "send_message" | "start_session" => {
+                let Some(caller) = caller else {
+                    return Ok(Prepared::Answer(refused(&words::no_caller(language(
+                        host.snapshot,
+                    )))));
+                };
+                self.calling = call.map(str::to_owned);
+                let answer = if name == "send_message" {
+                    self.send(&caller, arguments, host, &extras, now)
+                } else {
+                    self.start(&caller, arguments, host, now)
+                };
+                self.calling = None;
+                answer
             }
             _ => Err("Unknown local application tool".into()),
         }
@@ -191,11 +281,15 @@ impl Messaging {
     pub fn waiting(&self) -> bool {
         self.journal.pending()
     }
-    pub fn maintain(&mut self, host: &Host<'_>, now: i64) {
+    /// The 5-second look under the lock; the checks and follow-ups it plans
+    /// are delivered with the lock let go, then `finish`ed.
+    pub fn plan_maintenance(&mut self, host: &Host<'_>, now: i64) -> Vec<Pending> {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
         let clients = self.clients.clone();
+        let mut planned = Vec::new();
         let mut changed = self.journal.prune(now);
         changed |= self.fly_answers(host, now);
+        changed |= self.follow_ups(host, now, &mut planned);
         for message in self.journal.messages_mut() {
             if message.kind != Kind::Send
                 || !Provider::parse(&message.to.client).is_some_and(Provider::queues_in_channel)
@@ -219,5 +313,6 @@ impl Messaging {
         if changed {
             self.journal.save();
         }
+        planned
     }
 }

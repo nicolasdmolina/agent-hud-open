@@ -10,7 +10,6 @@ import { useReducedMotion } from "motion/react";
 import type { Snapshot } from "@agent-hud/protocol";
 export { HUDArtwork as HUDLogo } from "./HUDArtwork";
 import { DockMemory, type Direction } from "./bots/mark-director";
-import { AlertStack } from "./scene/AlertStack";
 import { HUDExpandedSurface } from "./scene/HUDExpandedSurface";
 import { HUDInstructions } from "./scene/HUDInstructions";
 import { HUDMarkStrip } from "./scene/HUDMarkStrip";
@@ -31,15 +30,15 @@ import { usePanelCommand } from "./scene/usePanelCommand";
 import { useDomTyping } from "./scene/useDomTyping";
 import { useEditHold } from "./scene/useEditHold";
 import { useHeldFrame } from "./scene/useHeldFrame";
-import { MeasuringCopy, useMeasured } from "./scene/MeasuringCopy";
+import { MeasuringCopy } from "./scene/MeasuringCopy";
 import { DockEnds } from "./ends/DockEnds";
 import { useDockEnds } from "./ends/useDockEnds";
-import { InspectPanel } from "./inspect/InspectPanel";
 import { useClipEnd, useInspectView } from "./inspect/useClipEnd";
-import { PanelBody } from "./scene/PanelBody";
 import { RestingStrip } from "./scene/RestingStrip";
+import { useRest } from "./scene/useRest";
 import { HoverFloor, SceneBackdrop } from "./scene/SceneFloors";
 import { usePanelHandoffs } from "./scene/usePanelHandoffs";
+import { useScenePanel } from "./scene/useScenePanel";
 import { useSceneAlerts } from "./scene/useSceneAlerts";
 import { useGlowColors } from "./scene/useGlowColors";
 import { useStripMetrics } from "./scene/useStripMetrics";
@@ -110,7 +109,7 @@ export interface HUDSceneProps {
    * panel step gives (Open DemoScriptRunner: island forceOpen/forceCollapse).
    * Each new `sequence` is one order. */
   panelCommand?: { open: boolean; sequence: number };
-  /** The host's recent flights between two agents' marks, oldest first. */
+  /** Recent flights between two agents' marks or from the person's bubble, oldest first. */
   flights?: readonly HUDFlightCommand[];
   /** The guide's small window beside the resting HUD (GuideDock). */
   guide?: HUDGuide | null;
@@ -171,8 +170,7 @@ export function HUDScene({
   const [pinned, setPinned] = useState(false);
   const [pointerInside, setPointerInside] = useState(false);
   const { domTyping, checkDomTyping } = useDomTyping(scene);
-  // A browser pick, ⌥Z or the markup window closing holds the clip window up,
-  // as typing does.
+  // A browser pick, ⌥Z or the markup window closing holds the clip window up, as typing does.
   const inspected = useInspectView(pointerInside, ends.setHovered);
   const typing = Boolean(textFocused || domTyping || inspected.hold);
   const suppressHover = useRef(false);
@@ -308,6 +306,33 @@ export function HUDScene({
     ends: { view: endView, counts },
   });
 
+  // A Simple dock that rests folds while nothing needs it.
+  const rest = useRest({
+    config,
+    strip,
+    edge,
+    screen,
+    metrics,
+    vendors,
+    light,
+    reduceMotion,
+    glow: { hidden: glowHidden, colors: glowColors, alert: glowFlash },
+    gate: {
+      open: open || pinned || state.phase !== "collapsed",
+      pointerInside,
+      cardVisible,
+      alert:
+        Boolean(request || event || requests.length) ||
+        vendors.some((vendor) => vendor.waiting > 0),
+      ends:
+        Boolean(endView) ||
+        ends.flights.length > 0 ||
+        Object.values(counts).some(Boolean),
+      dragging: Boolean(dragVisual || dragPreview),
+      guide: Boolean(guide),
+      typing,
+    },
+  });
   const { heldFrame, trackPointer } = useHeldFrame({
     cardVisible,
     pointerInside,
@@ -374,75 +399,31 @@ export function HUDScene({
     showPanelStats,
     onUpdate,
   });
-  const eventContent = clip.viewing ? (
-    <InspectPanel clip={clip} light={light} handoff={handoff} />
-  ) : request || event ? (
-    <AlertStack
-      requests={requests}
-      request={request}
-      event={event}
-      news={news}
-      decide={onRequestDecision}
-      openSettings={openSettings}
-      onStats={showPanelStats}
-      handoff={handoff}
-      light={light}
-      snapshot={snapshot}
-      botLogos={config.botLogos}
-    />
-  ) : null;
-
-  // The panel's body, drawn by the visible panel and by the hidden copy
-  // below, which measures its natural height (no `maxHeight`) over the
-  // snapshot it last drew.
-  const panelBody = (shown: Snapshot, maxHeight?: number) => (
-    <PanelBody
-      snapshot={shown}
-      maxHeight={maxHeight}
-      alertStack={eventContent}
-      inUsagePanel={inUsagePanel}
-      event={event}
-      open={open}
-      config={config}
-      focusVendor={focusedVendor?.name}
-      light={light}
-      footer={footer}
-      update={update}
-      dismissNews={news.dismiss}
-      delivery={delivery}
-    />
-  );
-  // The hidden copy measures the panel for its next opening, as the native
-  // hosting view measured its fitting size. A pointer move never draws it
-  // again, and at rest (collapsed, no card out, the pointer away) neither does
-  // a data update: it keeps the snapshot it last drew and catches up as the
-  // pointer arrives, the panel opens or a card comes out.
-  const measuring =
-    open ||
-    state.phase !== "collapsed" ||
-    pointerInside ||
-    Boolean(request || event);
-  const configKey = useMemo(() => JSON.stringify(config), [config]);
-  // What the copy draws, taken when something it shows changes.
-  const measured = useMeasured(
+  const { panelBody, measured } = useScenePanel({
     snapshot,
-    panelServices,
-    listedSessions,
-    measuring,
-    [
-      configKey,
-      light,
-      open,
-      focusedVendor?.name,
-      request,
-      event,
-      news.queue,
-      news.ends.view === "tail" ? news.ends.tail : news.ends.view,
-      clip.viewing && clip.panel.shape,
-      inUsagePanel,
-      delivery,
-    ],
-  );
+    config,
+    clip,
+    light,
+    handoff,
+    requests,
+    request,
+    event,
+    news,
+    decide: onRequestDecision,
+    openSettings,
+    onStats: showPanelStats,
+    inUsagePanel,
+    open,
+    pinned,
+    phase: state.phase,
+    pointerInside,
+    focusedVendor,
+    footer,
+    update,
+    delivery,
+    services: panelServices,
+    listed: listedSessions,
+  });
   return (
     <HUDGroundProvider look={config}>
       <ListedSessionsContext.Provider value={listedSessions}>
@@ -480,7 +461,7 @@ export function HUDScene({
             onHeight={setContentHeight}
           />
           <SceneBackdrop>{renderBackdrop}</SceneBackdrop>
-          {config.mode === "notch" && !glowHidden && (
+          {config.mode === "notch" && config.glowEnabled && !glowHidden && (
             <NotchGlow
               geometry={notchGeometry}
               config={config}
@@ -557,6 +538,7 @@ export function HUDScene({
             vendorUnderPointer={vendorUnderPointer}
             hovered={hovered}
             pin={pin}
+            rest={rest}
           >
             <HUDMarkStrip
               id={id}
@@ -583,6 +565,7 @@ export function HUDScene({
               setHovered={setHovered}
               forceOpen={forceOpen}
               pin={pin}
+              rest={rest}
             />
           </RestingStrip>
           <DockEnds
@@ -615,6 +598,7 @@ export function HUDScene({
             mode={config.mode}
             edge={edge}
             strip={strip}
+            clipEnd={endRects.clip}
             scene={scene}
             botLogos={config.botLogos}
             reduceMotion={reduceMotion}

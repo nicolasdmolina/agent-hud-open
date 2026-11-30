@@ -2,6 +2,14 @@ use super::super::fixtures::{StartFixture, JOB, REQUEST, SESSION};
 use super::*;
 use serde_json::json;
 
+#[cfg(windows)]
+#[path = "tests/codex_projects.rs"]
+mod codex_test_host;
+#[cfg(unix)]
+#[path = "tests/unix.rs"]
+mod codex_test_host;
+use codex_test_host::{mock_empty_codex_projects, CODEX_WITHOUT_DESKTOP};
+
 #[test]
 fn project_paths_use_native_components_and_portable_home_display() {
     let fixture = StartFixture::new();
@@ -50,13 +58,14 @@ fn desktop_apps_are_looked_for_at_every_start() {
         fixture.root.join("Applications"),
         fixture.home().join("Applications"),
     ]);
+    mock_empty_codex_projects(&fixture, &mut starts);
     assert_eq!(
         app(&mut starts, &fixture, Provider::Claude).as_deref(),
         Some("cli")
     );
     assert_eq!(
         app(&mut starts, &fixture, Provider::Codex).as_deref(),
-        Some("cli")
+        CODEX_WITHOUT_DESKTOP
     );
 
     fixture.install("Claude.app", false, true);
@@ -85,7 +94,7 @@ fn desktop_apps_are_looked_for_at_every_start() {
     );
     assert_eq!(
         app(&mut starts, &fixture, Provider::Codex).as_deref(),
-        Some("cli")
+        CODEX_WITHOUT_DESKTOP
     );
 
     // An app in ~/Applications counts as well.
@@ -220,6 +229,29 @@ fn without_project(request_id: &str) -> StartRequest {
         folder: String::new(),
         title: None,
         model: None,
+        reasoning_effort: None,
+    }
+}
+
+#[test]
+fn codex_desktop_refuses_either_start_selection_before_creating_a_receipt() {
+    let fixture = StartFixture::new();
+    fixture.install("Codex.app", false, true);
+    let mut starts = fixture.starts();
+    starts.update_offers(&fixture.sessions());
+    assert!(!starts.model_at_start(Provider::Codex));
+    assert!(!starts.effort_at_start(Provider::Codex));
+    for (model, effort) in [(Some("gpt-6-luna"), None), (None, Some("high"))] {
+        let request = StartRequest {
+            provider: Provider::Codex,
+            model: model.map(str::to_owned),
+            reasoning_effort: effort.map(str::to_owned),
+            ..without_project(REQUEST)
+        };
+        assert!(
+            matches!(starts.start(request), Err(Failure::Unsupported(message)) if message.contains("Codex Desktop"))
+        );
+        assert!(fs::read_dir(fixture.receipts()).unwrap().next().is_none());
     }
 }
 
@@ -227,6 +259,10 @@ fn without_project(request_id: &str) -> StartRequest {
 fn claude_offers_a_task_with_no_project_like_codex() {
     let fixture = StartFixture::new();
     let mut starts = fixture.starts();
+    if CODEX_WITHOUT_DESKTOP.is_none() {
+        fixture.install("ChatGPT.app", false, true);
+    }
+    mock_empty_codex_projects(&fixture, &mut starts);
     // The fixture trusts only the home folder; the task folder is outside it.
     let offers = starts.update_offers(&[]);
     for provider in [Provider::Claude, Provider::Codex] {
@@ -477,6 +513,46 @@ fn harness_is_offered_with_its_plugin_and_a_host_or_the_desktop_app() {
 }
 
 #[test]
+fn harness_offers_its_own_workspaces_after_its_recent_folders() {
+    let fixture = StartFixture::new();
+    let channel = fixture.root.join("deepseek-channel");
+    crate::os::private_directory(&channel.join("hosts")).unwrap();
+    fixture.install("DeepSeek Harness.app", false, true);
+    let home = fixture.home();
+    for folder in ["project", "Documents/old-workspace"] {
+        fs::create_dir_all(home.join(folder)).unwrap(); // plain directory
+    }
+    let storages = home.join(".dsh").join("storages");
+    fs::create_dir_all(&storages).unwrap(); // plain directory
+    let path = |folder: &str| home.join(folder).to_string_lossy().into_owned();
+    fs::write(
+        storages.join("workspace.json"),
+        json!({
+            "global": {"workspaceIds": ["w-old", "w-project", "w-gone", "w-relative"]},
+            "tables": {"workspaces": {
+                "w-project": {"path": path("project")},
+                "w-old": {"path": path("Documents/old-workspace")},
+                "w-gone": {"path": path("removed")},
+                "w-relative": {"path": "relative/folder"}
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut starts = fixture
+        .starts()
+        .with_deepseek_channel(Some(DeepSeekChannel::new(channel)));
+    let offer = starts
+        .update_offers(&harness_sessions(&fixture))
+        .into_iter()
+        .find(|offer| offer.provider == Provider::DeepSeek)
+        .unwrap();
+    // The recent session's folder first, then the workspace no session has
+    // used lately; a missing or relative workspace is left out.
+    assert_eq!(offer.folders, ["~/project", "~/Documents/old-workspace"]);
+}
+
+#[test]
 fn a_harness_start_opens_the_desktop_app_when_no_host_runs() {
     let fixture = StartFixture::new();
     let channel = fixture.root.join("deepseek-channel");
@@ -531,4 +607,375 @@ fn a_harness_start_reports_what_harness_refused() {
     assert!(receipt.session_id.is_none());
     // A running host is used as it is: the app is not opened.
     assert!(fixture.fake.opened().is_empty());
+}
+
+use super::super::process::ProcessOutput;
+
+/// Starts that find Pi and OpenCode at fake paths, with Pi's agent folder
+/// and OpenCode's data folder inside the fixture.
+fn run_starts(fixture: &StartFixture, installed: &[Provider]) -> SessionStarts {
+    let mut config = fixture.config();
+    config.environment.insert(
+        "PI_CODING_AGENT_DIR".into(),
+        fixture.root.join("pi-agent").to_string_lossy().into(),
+    );
+    config.environment.insert(
+        "XDG_DATA_HOME".into(),
+        fixture.root.join("xdg-data").to_string_lossy().into(),
+    );
+    let mut starts =
+        SessionStarts::with_runner(config, fixture.receipts(), fixture.fake.clone()).unwrap();
+    starts.set_application_folders(Vec::new());
+    starts.set_commands(
+        installed
+            .iter()
+            .map(|provider| (*provider, fixture.root.join("bin").join(provider.as_str())))
+            .collect(),
+    );
+    starts
+}
+/// The fixture's sessions with a Pi and an OpenCode session in the project.
+fn run_sessions(fixture: &StartFixture) -> Vec<Value> {
+    let mut sessions = fixture.sessions();
+    for (id, source) in [("pi:01a1cbbb", "pi"), ("opencode:ses_1", "opencode")] {
+        sessions.push(json!({"id":id,"source":source,"cwd":fixture.home().join("project"),"updatedAt":"2026-10-21T11:00:00Z","parentId":null}));
+    }
+    sessions
+}
+fn ended(code: i32, stderr: &str) -> ProcessOutput {
+    ProcessOutput {
+        code: Some(code),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+        timed_out: false,
+    }
+}
+
+#[test]
+fn pi_and_opencode_are_offered_only_where_their_command_line_is() {
+    let fixture = StartFixture::new();
+    let offered = |starts: &SessionStarts| {
+        starts
+            .offers_for(&run_sessions(&fixture))
+            .into_iter()
+            .map(|offer| offer.provider)
+            .collect::<Vec<_>>()
+    };
+    let mut expected = vec![Provider::Claude];
+    if CODEX_WITHOUT_DESKTOP.is_some() {
+        expected.push(Provider::Codex);
+    }
+    assert_eq!(offered(&run_starts(&fixture, &[])), expected);
+    expected.push(Provider::OpenCode);
+    assert_eq!(
+        offered(&run_starts(&fixture, &[Provider::OpenCode])),
+        expected
+    );
+    let starts = run_starts(&fixture, &[Provider::Pi, Provider::OpenCode]);
+    let offers = starts.offers_for(&run_sessions(&fixture));
+    for provider in [Provider::Pi, Provider::OpenCode] {
+        let offer = offers
+            .iter()
+            .find(|offer| offer.provider == provider)
+            .unwrap();
+        // A run of the command line, in its own sessions' projects or a task
+        // folder of its own.
+        assert_eq!(offer.app, "cli");
+        assert_eq!(offer.folders, ["~/project"]);
+        assert!(offer.without_folder);
+    }
+}
+
+#[test]
+fn pi_files_a_session_under_its_folder_spelled_with_dashes() {
+    assert_eq!(
+        pi_names(Path::new(r"\Users\me\my project")),
+        ["--Users-me-my project--"]
+    );
+    assert_eq!(
+        pi_names(Path::new(r"C:\Users\me\proj")),
+        ["--C--Users-me-proj--"]
+    );
+}
+fn pi_names(folder: &Path) -> Vec<String> {
+    super::runs::pi_folders(folder)
+}
+
+#[test]
+fn a_pi_start_runs_pi_with_its_first_message_on_standard_input() {
+    let fixture = StartFixture::new();
+    let mut starts = run_starts(&fixture, &[Provider::Pi]);
+    starts.update_offers(&run_sessions(&fixture));
+    let sessions = fixture.root.join("pi-agent/sessions");
+    // Pi saves the session under the id it was given, in the folder it runs in.
+    *fixture.fake.on_launch.lock().unwrap() = Some(Box::new(move |plan, _| {
+        let folder = plan.directory.as_ref().unwrap();
+        let id = &plan.arguments[2];
+        let saved = sessions.join(&super::runs::pi_folders(folder)[0]);
+        crate::os::private_directory(&saved).unwrap();
+        fs::write(
+            saved.join(format!("2026-11-19T15-27-22-581Z_{id}.jsonl")),
+            "{}",
+        )
+        .unwrap();
+        None
+    }));
+    let text = "@README.md says \"hi\" %PATH%\nand more";
+    let receipt = starts
+        .start(StartRequest {
+            provider: Provider::Pi,
+            text: text.into(),
+            ..fixture.request()
+        })
+        .unwrap();
+    assert_eq!(receipt.state, "started", "{:?}", receipt.reason);
+    assert_eq!(receipt.session_id, Some(format!("pi:{REQUEST}")));
+    let launches = fixture.fake.launches();
+    let (plan, input) = &launches[0];
+    assert_eq!(plan.executable, fixture.root.join("bin/pi"));
+    assert_eq!(plan.arguments, ["-p", "--session-id", REQUEST]);
+    assert_eq!(
+        plan.directory.as_deref(),
+        Some(&*fixture.home().join("project"))
+    );
+    // Told its folder by PWD too, which OpenCode reads first.
+    assert_eq!(
+        plan.environment.get("PWD").map(PathBuf::from),
+        Some(fixture.home().join("project"))
+    );
+    // The words go in whole on standard input, never as an argument.
+    assert_eq!(input, text);
+    // Started once: the same request returns its receipt.
+    let again = starts
+        .start(StartRequest {
+            provider: Provider::Pi,
+            text: text.into(),
+            ..fixture.request()
+        })
+        .unwrap();
+    assert_eq!(again.session_id, receipt.session_id);
+    assert_eq!(fixture.fake.launches().len(), 1);
+}
+
+#[test]
+fn a_run_that_ends_before_it_saves_a_session_is_refused_with_what_it_said() {
+    let fixture = StartFixture::new();
+    let mut starts = run_starts(&fixture, &[Provider::Pi]);
+    starts.update_offers(&run_sessions(&fixture));
+    *fixture.fake.on_launch.lock().unwrap() = Some(Box::new(|_, _| {
+        Some(ended(
+            1,
+            "Warning: creating a new session\n\u{1b}[91m\u{1b}[1mError: \u{1b}[0mNo API key found for mock\n\u{1b}[0m\n",
+        ))
+    }));
+    let receipt = starts
+        .start(StartRequest {
+            provider: Provider::Pi,
+            folder: String::new(),
+            ..fixture.request()
+        })
+        .unwrap();
+    assert_eq!(receipt.state, "rejected");
+    assert!(receipt.session_id.is_none());
+    // The last line it wrote says why.
+    assert!(receipt
+        .reason
+        .unwrap()
+        .contains("Pi ended before it started a session: Error: No API key found for mock"));
+    // Its task folder, made for this start, is gone again.
+    assert!(!fixture.root.join("tasks/pi").join(REQUEST).exists());
+}
+
+#[test]
+fn a_run_starts_in_the_clients_own_model() {
+    let fixture = StartFixture::new();
+    let mut starts = run_starts(&fixture, &[Provider::OpenCode]);
+    starts.update_offers(&run_sessions(&fixture));
+    let receipt = starts
+        .start(StartRequest {
+            provider: Provider::OpenCode,
+            model: Some("anthropic/claude-sonnet".into()),
+            reasoning_effort: None,
+            ..fixture.request()
+        })
+        .unwrap();
+    assert_eq!(receipt.state, "rejected");
+    assert!(receipt.reason.unwrap().contains("model it chooses itself"));
+    assert!(fixture.fake.launches().is_empty());
+    assert!(!starts.model_at_start(Provider::OpenCode));
+}
+
+#[test]
+fn an_opencode_start_finds_its_new_session_in_opencodes_database() {
+    let fixture = StartFixture::new();
+    let mut starts = run_starts(&fixture, &[Provider::OpenCode]);
+    starts.update_offers(&run_sessions(&fixture));
+    let data = fixture.root.join("xdg-data/opencode");
+    // OpenCode 1.19's table, as far as a start reads it: an older session in
+    // the same folder, a task's child session and another folder's session
+    // are not the one this run made.
+    *fixture.fake.on_launch.lock().unwrap() = Some(Box::new(move |plan, _| {
+        let folder = plan
+            .directory
+            .as_ref()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        crate::os::private_directory(&data).unwrap();
+        let db = rusqlite::Connection::open(data.join("opencode.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL, time_created integer NOT NULL)",
+        )
+        .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        for (id, parent, directory, at) in [
+            ("ses_old", None, folder.as_str(), now - 60_000),
+            ("ses_new", None, folder.as_str(), now + 5),
+            ("ses_task", Some("ses_new"), folder.as_str(), now + 9),
+            ("ses_elsewhere", None, "/elsewhere", now),
+        ] {
+            db.execute(
+                "INSERT INTO session VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, parent, directory, at],
+            )
+            .unwrap();
+        }
+        None
+    }));
+    let receipt = starts
+        .start(StartRequest {
+            provider: Provider::OpenCode,
+            folder: String::new(),
+            ..fixture.request()
+        })
+        .unwrap();
+    assert_eq!(receipt.state, "started", "{:?}", receipt.reason);
+    assert_eq!(receipt.session_id.as_deref(), Some("opencode:ses_new"));
+    let (plan, input) = &fixture.fake.launches()[0];
+    assert_eq!(plan.arguments, ["run"]);
+    // A task of its own, in a folder made for it.
+    assert_eq!(
+        plan.directory.as_deref(),
+        Some(&*fixture.root.join("tasks/opencode").join(REQUEST))
+    );
+    assert_eq!(input, "Look at the failing test");
+}
+
+#[test]
+fn windows_desktop_executables_and_packages_are_matched_per_provider() {
+    let fixture = StartFixture::new();
+    let apps_dir = fixture.root.join("win-apps");
+    let touch = |rel: &str| {
+        let path = apps_dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
+        fs::write(&path, b"MZ").unwrap();
+        path
+    };
+    let antigravity_exe = touch("antigravity/Antigravity.exe");
+    let antigravity_ide_exe = touch("Antigravity IDE/Antigravity IDE.exe");
+    let deepseek_exe = touch("DeepSeek Harness/DeepSeek Harness.exe");
+    let codex_exe = touch("Codex/Codex.exe");
+    let claude_exe = touch("Claude/Claude.exe");
+    let claude_store = apps_dir.join("Packages/Claude_pzs8sxrjxfjjc");
+    fs::create_dir_all(&claude_store).unwrap(); // plain directory
+
+    // Each executable matches only its own provider; Windows Claude Desktop
+    // stays excluded until its hand-off is verified on Windows.
+    assert!(desktop_in(
+        std::slice::from_ref(&antigravity_exe),
+        Provider::Antigravity
+    ));
+    assert!(!desktop_in(
+        std::slice::from_ref(&antigravity_exe),
+        Provider::Codex
+    ));
+    assert!(!desktop_in(
+        std::slice::from_ref(&antigravity_exe),
+        Provider::Claude
+    ));
+    assert!(antigravity::desktop_installed(std::slice::from_ref(
+        &antigravity_exe
+    )));
+    assert!(antigravity::desktop_installed(std::slice::from_ref(
+        &antigravity_ide_exe
+    )));
+    assert!(!antigravity::desktop_installed(std::slice::from_ref(
+        &codex_exe
+    )));
+    assert!(desktop_in(
+        std::slice::from_ref(&deepseek_exe),
+        Provider::DeepSeek
+    ));
+    assert!(desktop_in(
+        std::slice::from_ref(&codex_exe),
+        Provider::Codex
+    ));
+    assert!(!desktop_in(
+        std::slice::from_ref(&claude_exe),
+        Provider::Claude
+    ));
+    assert!(!desktop_in(
+        std::slice::from_ref(&claude_store),
+        Provider::Claude
+    ));
+    assert!(!desktop_in(
+        std::slice::from_ref(&claude_store),
+        Provider::Antigravity
+    ));
+
+    // Antigravity without a CLI executable is offered as a desktop app once
+    // Antigravity.exe is present, while Claude remains CLI-only on Windows.
+    let mut starts = fixture.starts();
+    assert!(!starts
+        .offers_for(&fixture.sessions())
+        .iter()
+        .any(|offer| offer.provider == Provider::Antigravity));
+    starts.set_application_folders(vec![antigravity_exe, codex_exe, claude_exe, claude_store]);
+    mock_empty_codex_projects(&fixture, &mut starts);
+    let offers = starts.offers_for(&fixture.sessions());
+    let find_app = |provider| {
+        offers
+            .iter()
+            .find(|offer| offer.provider == provider)
+            .map(|offer| offer.app.as_str())
+    };
+    assert_eq!(find_app(Provider::Antigravity), Some("desktop"));
+    assert_eq!(find_app(Provider::Codex), Some("desktop"));
+    assert_eq!(find_app(Provider::Claude), Some("cli"));
+}
+
+#[test]
+fn desktop_detection_caches_live_probes_until_ttl_expires() {
+    let fixture = StartFixture::new();
+    let starts = fixture.starts();
+    let start = std::time::Instant::now();
+    let mut probes = 0usize;
+
+    assert!(starts.desktop_cached(Provider::Antigravity, start, |_| {
+        probes += 1;
+        true
+    }));
+    assert!(starts.desktop_cached(
+        Provider::Antigravity,
+        start + Duration::from_secs(59),
+        |_| {
+            probes += 1;
+            false
+        },
+    ));
+    assert_eq!(
+        probes, 1,
+        "within TTL returns cached result without re-probing"
+    );
+
+    assert!(
+        !starts.desktop_cached(Provider::Antigravity, start + DESKTOP_CACHE_TTL, |_| {
+            probes += 1;
+            false
+        },)
+    );
+    assert_eq!(probes, 2, "once TTL expires, re-probes live desktop state");
 }

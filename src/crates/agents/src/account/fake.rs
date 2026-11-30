@@ -11,7 +11,6 @@ use std::{
 
 #[path = "fake_engine.rs"]
 mod fake_engine;
-pub use fake_engine::FakeEngine;
 
 pub struct FakeHost {
     pub os: Os,
@@ -20,13 +19,14 @@ pub struct FakeHost {
     pub account_homes: HashMap<String, Vec<PathBuf>>,
     pub account_reports: HashMap<String, Vec<Value>>,
     pub files: HashMap<PathBuf, Answer<Vec<u8>>>,
+    /// Every file and database read, by path, and safe storage, by app.
+    pub read: RefCell<Vec<PathBuf>>,
     /// Canonical targets for paths that resolve to another location.
     pub canonical_paths: HashMap<PathBuf, PathBuf>,
     pub secrets: HashMap<String, Answer<String>>,
     /// Desktop apps' cookies, by app, site and name joined with "|".
     pub cookies: HashMap<String, Answer<String>>,
-    /// Electron safe-storage blobs this host can open, by the exact
-    /// ciphertext `encryptString` produced.
+    /// Electron safe-storage blobs this host can open, by exact ciphertext.
     pub sealed: HashMap<Vec<u8>, Answer<String>>,
     pub saved: Result<Option<Value>, String>,
     /// File details by path; a listed file without them is a small regular file.
@@ -37,8 +37,7 @@ pub struct FakeHost {
     pub consent: AtomicBool,
     /// Answers by URL; a URL not listed is unreachable.
     pub web: HashMap<String, Result<Value, HttpFailure>>,
-    /// Sessions signed in in Agent HUD's window, by provider and host
-    /// joined with "|".
+    /// Sessions signed in in Agent HUD's window, by `provider|host`.
     pub web_sessions: HashMap<String, WebSession>,
     /// Answers by URL and the `Authorization` sent, before `web`.
     pub web_for: HashMap<(String, String), Result<Value, HttpFailure>>,
@@ -56,8 +55,7 @@ pub struct FakeHost {
     pub executables: HashMap<String, PathBuf>,
     /// What every engine answers, by the id of the request it answers.
     pub engine_replies: HashMap<u64, Value>,
-    /// Engine replies for a particular account home, the one an engine
-    /// is started with in `CODEX_HOME` or `CLAUDE_CONFIG_DIR`.
+    /// Engine replies by the account home an engine is started with.
     pub engine_replies_by_home: HashMap<PathBuf, HashMap<u64, Value>>,
     /// What an engine prints as soon as it starts, by its first argument.
     pub engine_output: HashMap<String, Vec<Value>>,
@@ -65,9 +63,10 @@ pub struct FakeHost {
     pub engine_output_by_home: HashMap<PathBuf, HashMap<String, Vec<Value>>>,
     /// Engine start failures, by the first argument.
     pub engine_start_errors: HashMap<String, String>,
-    /// Whether an engine's output ends once it has nothing more to say,
-    /// as when it exits; otherwise its wait runs out.
+    /// Whether an engine's output ends once it has nothing more to say.
     pub engine_ends: bool,
+    /// Quota reading levels by agent; an agent not listed reads in full.
+    pub quota_levels: HashMap<String, QuotaReading>,
     /// Every engine started: program, arguments, folder and environment.
     pub started: RefCell<Vec<(PathBuf, Vec<String>, String, Vec<(String, String)>)>>,
     /// Every message sent to an engine.
@@ -82,6 +81,7 @@ impl FakeHost {
             account_homes: HashMap::new(),
             account_reports: HashMap::new(),
             files: HashMap::new(),
+            read: RefCell::new(vec![]),
             canonical_paths: HashMap::new(),
             secrets: HashMap::new(),
             cookies: HashMap::new(),
@@ -106,6 +106,7 @@ impl FakeHost {
             engine_output_by_home: HashMap::new(),
             engine_start_errors: HashMap::new(),
             engine_ends: true,
+            quota_levels: HashMap::new(),
             started: RefCell::new(vec![]),
             engine_sent: Rc::new(RefCell::new(vec![])),
         }
@@ -173,13 +174,10 @@ impl Host for FakeHost {
                 modified_ms: None,
                 symlink: false,
             }),
-            Some(other) => match other {
-                Answer::Missing => Answer::Missing,
-                Answer::Unsupported => Answer::Unsupported,
-                Answer::Denied => Answer::Denied,
-                _ => Answer::Failed,
-            },
-            None => Answer::Missing,
+            Some(Answer::Unsupported) => Answer::Unsupported,
+            Some(Answer::Denied) => Answer::Denied,
+            Some(Answer::Missing) | None => Answer::Missing,
+            Some(_) => Answer::Failed,
         }
     }
     /// The files and folders right under `path`, folders implied by the
@@ -208,51 +206,7 @@ impl Host for FakeHost {
         self.executables.get(name).cloned()
     }
     fn start_engine(&self, start: &EngineStart) -> Result<Box<dyn Engine>, String> {
-        if self.cancelled {
-            return Err("Account reading was stopped".into());
-        }
-        self.started.borrow_mut().push((
-            start.executable.into(),
-            start.args.iter().map(|arg| (*arg).to_owned()).collect(),
-            start.folder.into(),
-            start
-                .env
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        ));
-        if let Some(error) = start
-            .args
-            .first()
-            .and_then(|first| self.engine_start_errors.get(*first))
-        {
-            return Err(error.clone());
-        }
-        let home = start
-            .env
-            .iter()
-            .find(|(name, _)| matches!(*name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR"))
-            .map(|(_, home)| Path::new(home));
-        let printed = start
-            .args
-            .first()
-            .and_then(|first| {
-                home.and_then(|home| self.engine_output_by_home.get(home))
-                    .unwrap_or(&self.engine_output)
-                    .get(*first)
-            })
-            .cloned()
-            .unwrap_or_default();
-        Ok(Box::new(FakeEngine {
-            replies: home
-                .and_then(|home| self.engine_replies_by_home.get(home))
-                .unwrap_or(&self.engine_replies)
-                .clone(),
-            ends: self.engine_ends,
-            queue: printed.into(),
-            ended: false,
-            sent: Rc::clone(&self.engine_sent),
-        }))
+        fake_engine::start(self, start)
     }
     fn native(&self, agent: &str, method: &str, _params: &Value) -> Result<Value, String> {
         self.natives
@@ -264,6 +218,7 @@ impl Host for FakeHost {
         self.env.get(name).map(String::as_str)
     }
     fn read_file(&self, path: &Path, limit: u64) -> Answer<Vec<u8>> {
+        self.read.borrow_mut().push(path.into());
         match self.files.get(path) {
             Some(Answer::Found(bytes)) => {
                 Answer::Found(bytes[..bytes.len().min(limit as usize + 1)].to_vec())
@@ -286,6 +241,13 @@ impl Host for FakeHost {
             .cloned()
             .unwrap_or(Answer::Missing)
     }
+    /// Listed in `secrets` as "service|account".
+    fn app_secret(&self, service: &str, account: &str) -> Answer<String> {
+        self.secrets
+            .get(&format!("{service}|{account}"))
+            .cloned()
+            .unwrap_or(Answer::Missing)
+    }
     fn app_cookie(&self, app: &str, site: &str, name: &str) -> Answer<String> {
         self.cookies
             .get(&format!("{app}|{site}|{name}"))
@@ -293,6 +255,7 @@ impl Host for FakeHost {
             .unwrap_or(Answer::Missing)
     }
     fn unseal_safe_storage(&self, app: &str, encrypted: &[u8]) -> Answer<String> {
+        self.read.borrow_mut().push(app.into());
         let mut scoped = app.as_bytes().to_vec();
         scoped.push(b'|');
         scoped.extend_from_slice(encrypted);
@@ -313,6 +276,9 @@ impl Host for FakeHost {
     fn consented(&self, _setting: &str) -> bool {
         self.consent.load(Ordering::Acquire)
     }
+    fn quota_reading(&self, agent: &str) -> QuotaReading {
+        *self.quota_levels.get(agent).unwrap_or(&QuotaReading::Full)
+    }
     fn http_json(&self, request: &HttpRequest) -> Result<Value, HttpFailure> {
         let pairs = |list: &[(&str, &str)]| {
             list.iter()
@@ -330,13 +296,7 @@ impl Host for FakeHost {
         self.sent
             .borrow_mut()
             .push((pairs(request.secrets), request.body.cloned()));
-        self.headers.borrow_mut().push(
-            request
-                .headers
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                .collect(),
-        );
+        self.headers.borrow_mut().push(pairs(request.headers));
         authorization
             .and_then(|sent| self.web_for.get(&(request.url.to_owned(), sent)))
             .or_else(|| self.web.get(request.url))
@@ -350,6 +310,7 @@ impl Host for FakeHost {
         params: &[&str],
         wait: Duration,
     ) -> Result<Vec<Vec<Value>>, DatabaseFailure> {
+        self.read.borrow_mut().push(path.into());
         let real = self.databases.get(path).ok_or(DatabaseFailure::Missing)?;
         crate::sqlite::rows(real, sql, params, wait)
     }

@@ -18,6 +18,7 @@ mod hermes_questions;
 mod ingestion;
 mod later_wait_sound;
 mod machines;
+mod message_settings;
 mod native_card_codex_as_fork;
 mod native_card_rows;
 mod no_usage;

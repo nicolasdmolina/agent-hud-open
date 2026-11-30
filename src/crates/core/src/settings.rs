@@ -111,7 +111,13 @@ impl crate::AgentHudCore {
         }
         if matches!(
             key,
-            "approvalWaitMinutes" | "autoApprove" | "autoApproveOff" | "answerInHud" | "answerOff"
+            "approvalWaitMinutes"
+                | "autoApprove"
+                | "autoApproveOn"
+                | "autoApproveOff"
+                | "answerInHud"
+                | "answerOn"
+                | "answerOff"
         ) {
             self.requests.apply_settings(&self.settings);
         }
@@ -154,6 +160,7 @@ impl crate::AgentHudCore {
             | "claudeAnswers"
             | "agentMessages"
             | "agentMessagesAsUser"
+            | "agentMessagesSteerOnOwn"
             | "claudeMessages"
             | "deepseekMessages"
             | "readCopilotQuota"
@@ -167,6 +174,9 @@ impl crate::AgentHudCore {
                 if value.is_boolean() => {}
             // A sound by name, never a path.
             "soundNeedsYou" | "soundFinished" if sound_alerts::names_a_sound(value) => {}
+            // Which agents' messages ask for a reply.
+            "agentMessagesReplies"
+                if matches!(value.as_str(), Some("never" | "whenNeeded" | "always")) => {}
             // Passes in a row agents may message each other before the user
             // looks; null for no limit.
             "agentMessagesLimit"
@@ -175,10 +185,9 @@ impl crate::AgentHudCore {
                 if value
                     .as_u64()
                     .is_some_and(|v| [1, 3, 5, 10, 30, 60].contains(&v)) => {}
-            // Clients whose requests stay with them while answering in the HUD
-            // is on, and those not approved automatically while that is on,
-            // each once.
-            "answerOff" | "autoApproveOff"
+            // Clients turned on or off on their own page for answering in the
+            // HUD and approving automatically, each once (`agents::switches`).
+            "answerOn" | "answerOff" | "autoApproveOn" | "autoApproveOff"
                 if value.as_array().is_some_and(|ids| {
                     ids.iter().enumerate().all(|(index, id)| {
                         id.as_str()
@@ -230,6 +239,9 @@ impl crate::AgentHudCore {
                                 && matches!(kind.as_str(), Some("model" | "gateway"))
                         })
                 }) => {}
+            // How far each agent's quota may be read, by agent id (agents
+            // `quota_reading::SETTING`).
+            "quotaReading" if agent_hud_agents::account::quota_reading::valid(value) => {}
             // The relay addresses whose balance may be read with the key the
             // client already sends them (agents `relays::CONSENT`).
             "relayReading"
@@ -316,6 +328,54 @@ mod tests {
         core.apply_setting("quotaDisplay", &json!("consumed"))
             .unwrap();
         assert_eq!(core.settings["quotaDisplay"], "consumed");
+    }
+
+    #[test]
+    fn quota_reading_levels_persist_and_reject_unknown_levels() {
+        let home = tempfile::tempdir().unwrap();
+        let mut core = AgentHudCore::new(vec![], home.path().to_owned());
+        assert_eq!(core.settings["quotaReading"], json!({}));
+        let levels = json!({"claude": "official", "cursor": "off"});
+        core.apply_setting("quotaReading", &levels).unwrap();
+        let reopened = AgentHudCore::new(vec![], home.path().to_owned());
+        assert_eq!(reopened.settings["quotaReading"], levels);
+        for invalid in [
+            json!({"claude": "sometimes"}),
+            json!(["claude"]),
+            json!(null),
+        ] {
+            assert!(core.apply_setting("quotaReading", &invalid).is_err());
+            assert_eq!(core.settings["quotaReading"], levels);
+        }
+    }
+
+    #[test]
+    fn each_agent_is_offered_the_quota_reading_levels_that_read_differently_for_it() {
+        let home = tempfile::tempdir().unwrap();
+        let mut core = AgentHudCore::new(vec![], home.path().to_owned());
+        let levels = json!({"claude": "official", "cursor": "local"});
+        core.apply_setting("quotaReading", &levels).unwrap();
+        let snapshot = core.request("snapshot", json!({})).unwrap();
+        let offered = |id: &str| {
+            snapshot["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()["quotaReading"]
+                .clone()
+        };
+        assert_eq!(
+            offered("claude"),
+            json!({"choices": ["off", "official", "full"], "level": "official"})
+        );
+        // Not offered its own app alone: a saved one counts as the next down.
+        assert_eq!(
+            offered("cursor"),
+            json!({"choices": ["off", "full"], "level": "off"})
+        );
+        assert_eq!(offered("codex")["level"], "full");
+        assert!(offered("copilot").is_null() && offered("qwen").is_null());
     }
 
     #[test]
