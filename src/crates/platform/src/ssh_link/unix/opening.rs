@@ -2,7 +2,9 @@
 //! on its control socket. The wait can be given up from outside, since a
 //! sign-in through a slow proxy can take most of a minute and whoever
 //! asked for the link may want it no more by then.
-use super::{args, args::Ask, Failure, Folder, Link, Lost, Refused, Settings, State, Target};
+use super::{
+    args, args::Ask, guard::Guard, Failure, Folder, Link, Lost, Refused, Settings, State, Target,
+};
 use std::{
     process::{Command, Stdio},
     sync::Mutex,
@@ -41,6 +43,9 @@ impl Link {
         let pid = master.id();
         #[cfg(test)]
         super::tests::reaper::spawned(pid);
+        // From its first moment the master ends with this process.
+        let guard = Guard::start(pid, &control);
+        let unguarded = guard.is_err();
         let link = Self {
             folder: folder.clone(),
             settings: settings.clone(),
@@ -48,13 +53,15 @@ impl Link {
             control,
             state: Mutex::new(State {
                 master: Some(master),
+                guard: guard.ok(),
                 forwards: Vec::new(),
                 lost: None,
                 closed: None,
             }),
         };
-        // Dropping the link closes it: no master outlives a failed start.
-        if link.folder.record(&link.name, pid).is_err() {
+        // Dropping the link closes it: no master outlives a failed start,
+        // and none runs without its guard.
+        if unguarded || link.folder.record(&link.name, pid).is_err() {
             return Err(Refused::Unavailable.into());
         }
         link.wait_up(wanted)?;

@@ -30,6 +30,7 @@ pub use agent_hud_platform::instance;
 pub use agent_hud_platform::local_tools;
 #[cfg(target_os = "macos")]
 pub use agent_hud_platform::registered_applications;
+pub use agent_hud_platform::stop_signals;
 #[cfg(target_os = "windows")]
 pub use agent_hud_platform::windows_session;
 pub use agent_hud_platform::CollectionGate;

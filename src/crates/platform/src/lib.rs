@@ -22,6 +22,7 @@ pub mod local_tools;
 mod navigation;
 mod os;
 pub mod ssh_link;
+pub mod stop_signals;
 #[cfg(target_os = "windows")]
 #[path = "windows/session.rs"]
 pub mod windows_session;

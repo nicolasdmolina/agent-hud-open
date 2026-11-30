@@ -12,6 +12,7 @@ use std::{
 
 mod args;
 mod folder;
+mod guard;
 mod opening;
 mod process;
 mod sweep;
@@ -37,6 +38,8 @@ pub struct Link {
 
 struct State {
     master: Option<Child>,
+    /// Ends the master once this process is gone (`guard.rs`).
+    guard: Option<guard::Guard>,
     forwards: Vec<Forward>,
     /// Why the master ended, once it has.
     lost: Option<Lost>,
@@ -235,6 +238,8 @@ impl Link {
             reaped = status.is_some();
             exit = status.and_then(|status| status.code());
         }
+        // After the master, and before anything could be given its pid.
+        state.guard = None;
         if reaped {
             self.folder.forget(&self.name);
         }

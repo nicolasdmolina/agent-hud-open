@@ -159,6 +159,7 @@ dependencies = [
  "agent-hud-core",
  "base64 0.22.1",
  "chrono",
+ "errno",
  "libc",
  "notify",
  "objc2",

@@ -256,6 +256,11 @@ pub fn run_with_options(
             screens::install(app)?;
             hud::watch_lab_trigger(app.handle());
             shell::install(app.handle());
+            // A stop signal quits as the tray's Quit does (ticket 90).
+            let quit = app.handle().clone();
+            if let Err(error) = agent_hud_runtime::stop_signals::watch(move || quit.exit(0)) {
+                eprintln!("Agent HUD stop signals: {error}");
+            }
             coordinator::start(app.handle())?;
             // Keep the claimed lock throughout setup, but accept handovers
             // only once Settings and every command owner can answer them.
