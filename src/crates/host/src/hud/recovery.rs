@@ -12,6 +12,9 @@ use std::{
 };
 use tauri::Manager;
 
+mod graphics;
+use graphics::Graphics;
+
 use super::{
     apply_ignore_cursor, configure_display, host, publish_pointer, release_text_focus,
     resolve_display, HudPointer, HudWindows, Shared,
@@ -29,6 +32,8 @@ pub(super) enum PageEvent {
     Silent,
     /// The page answered: whether it holds a HUD scene.
     Drawing(bool),
+    /// Whether the page's view names a graphics process now.
+    Graphics(bool),
 }
 
 /// The wait before each reload while losses follow one another.
@@ -61,6 +66,8 @@ pub(super) struct Page {
     empty: u8,
     /// The host reloaded the page and the new page has not asked yet.
     reloaded: bool,
+    /// Whether the page still has a graphics process to paint it.
+    graphics: Graphics,
 }
 
 #[derive(Debug, PartialEq)]
@@ -88,6 +95,7 @@ impl Page {
         self.lost = true;
         self.reloading = false;
         self.up_since = None;
+        self.graphics.start_over();
         Some(wait)
     }
 
@@ -169,6 +177,13 @@ pub(super) fn watch(app: &tauri::AppHandle, window: &tauri::WebviewWindow, label
                     PageEvent::Drawing(drawn) => {
                         if judged(&owner, |page, shown| page.drawing(drawn, shown)) {
                             lost(&app, &owner, "draws nothing");
+                        }
+                    }
+                    PageEvent::Graphics(present) => {
+                        if judged(&owner, |page, shown| {
+                            page.graphics.look(present, shown, page.lost)
+                        }) {
+                            lost(&app, &owner, "has no graphics process");
                         }
                     }
                 }
