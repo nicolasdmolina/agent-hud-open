@@ -76,6 +76,8 @@ mod quiet_set;
 mod quiet_slow;
 #[path = "machines/reasons.rs"]
 mod reasons;
+#[path = "machines/stopped.rs"]
+mod stopped;
 #[path = "machines/this_mac.rs"]
 mod this_mac;
 #[path = "machines/unresolved.rs"]
