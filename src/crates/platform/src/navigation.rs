@@ -11,6 +11,15 @@ mod antigravity_host;
 #[path = "navigation/antigravity_unix.rs"]
 mod antigravity_host;
 mod claude_job;
+mod t3code;
+/// A session T3 Code ran opens there; false where this host cannot.
+pub(super) fn open_t3code(home: &std::path::Path, target: &Value) -> Result<bool, String> {
+    t3code::open(home, target)
+}
+/// Whether this host can open T3 Code at all.
+pub(super) fn t3code_opens() -> bool {
+    t3code::opens(crate::os::registered_url)
+}
 pub(super) fn open_antigravity(
     home: &std::path::Path,
     id: &str,

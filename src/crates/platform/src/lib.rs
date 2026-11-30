@@ -143,6 +143,10 @@ impl NativePlatform {
     pub fn claude_pids(&self) -> std::sync::Arc<dyn agent_hud_agents::claude::processes::Pids> {
         std::sync::Arc::new(os::HostPids)
     }
+    /// Whether a session T3 Code ran can open there on this host.
+    pub fn t3code_opens(&self) -> bool {
+        navigation::t3code_opens()
+    }
     pub fn claude_projects_supported(&self) -> bool {
         os::OPENS_CLAUDE_PROJECTS
     }
@@ -151,6 +155,9 @@ impl NativePlatform {
         if target["kind"] == "claude-project-thread" {
             return Ok(navigation::session_url(target)
                 .is_some_and(|url| os::open_url_in_app("com.anthropic.claudefordesktop", &url)));
+        }
+        if target["kind"] == agent_hud_agents::t3code::KIND {
+            return navigation::open_t3code(&self.home, target);
         }
         if matches!(
             target["kind"].as_str(),

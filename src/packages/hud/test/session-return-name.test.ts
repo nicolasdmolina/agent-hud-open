@@ -186,3 +186,33 @@ test("another client's reply alert keeps Return to session", async () => {
     }
   }
 });
+
+// A Claude Code session T3 Code ran: Core names its way back after T3 Code
+// (ticket 94), on its card and its reply alert alike.
+const T3 = { en: "Open in T3 Code", zh: "在 T3 Code 中打开" };
+const t3 = (language: "en" | "zh") =>
+  session(
+    "b0ebc6d4-b047-47cc-a021-7e8770bb8abd",
+    "claude",
+    {
+      kind: "t3code-session",
+      source: "claude",
+      id: "b0ebc6d4-b047-47cc-a021-7e8770bb8abd",
+    },
+    T3[language],
+  );
+
+test("a T3 Code session's card and reply alert call their way back Open in T3 Code", async () => {
+  for (const language of LANGUAGES) {
+    const shown = [
+      ...buttons(await card(language, t3(language))),
+      ...buttons(await alert(language, t3(language), false)),
+    ];
+    assert.equal(
+      shown.filter((words) => words === T3[language]).length,
+      2,
+      `${language}: ${shown}`,
+    );
+    assert.ok(!shown.includes(RETURN[language]), `${language}: ${shown}`);
+  }
+});
