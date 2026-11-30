@@ -5,6 +5,14 @@
 //! graphics process: the page's next canvas read waits on it, the HUD draws
 //! nothing and holds no control, and it stays so after the graphics process is
 //! back. Only a new page process ends it.
+//!
+//! A page that reads no canvas then keeps answering and holds its scene, and
+//! still draws nothing (ticket 88): its script runs in the page's process,
+//! its picture is painted in the graphics process. After 15 s without it
+//! WebKit gives the graphics process up and starts no other, as the page's
+//! connection to the suspended one never closes; frames go on, with nothing
+//! in them. The one lasting sign is that the page's view names no graphics
+//! process any more, so that is asked with each question.
 use super::super::recovery::PageEvent;
 use objc2::{msg_send, runtime::NSObjectProtocol, sel};
 use objc2_web_kit::WKWebView;
@@ -79,6 +87,12 @@ fn follow(window: &tauri::WebviewWindow, on_event: &OnEvent) {
         {
             on_event(PageEvent::Silent);
         }
+        let tell = Arc::clone(on_event);
+        let _ = window.with_webview(move |platform| {
+            if let Some(graphics) = processes(&platform).and_then(|found| found.1) {
+                tell(PageEvent::Graphics(graphics > 0));
+            }
+        });
         let heard = Arc::clone(&answers);
         let tell = Arc::clone(on_event);
         let asked = window.eval_with_callback(QUESTION, move |text| {
@@ -93,6 +107,24 @@ fn follow(window: &tauri::WebviewWindow, on_event: &OnEvent) {
             eprintln!("Agent HUD page question: {error}");
         }
     }
+}
+
+/// The page's process and its graphics process, as the page's view names
+/// them now: 0 for one it has none of, None where this WebKit cannot say.
+/// Only on the main thread, which `with_webview` runs on.
+fn processes(platform: &tauri::webview::PlatformWebview) -> Option<(Option<i32>, Option<i32>)> {
+    let pointer = platform.inner().cast::<WKWebView>();
+    if pointer.is_null() {
+        return None;
+    }
+    let view = unsafe { &*pointer };
+    let page = view
+        .respondsToSelector(sel!(_webProcessIdentifier))
+        .then(|| unsafe { msg_send![view, _webProcessIdentifier] });
+    let graphics = view
+        .respondsToSelector(sel!(_gpuProcessIdentifier))
+        .then(|| unsafe { msg_send![view, _gpuProcessIdentifier] });
+    Some((page, graphics))
 }
 
 unsafe extern "C" {
@@ -110,23 +142,13 @@ pub(in crate::hud) fn reload_page(window: &tauri::WebviewWindow) -> Result<(), S
     let (sender, receiver) = mpsc::sync_channel(1);
     window
         .with_webview(move |platform| {
-            let pointer = platform.inner().cast::<WKWebView>();
-            let mut processes = (0, 0);
-            if !pointer.is_null() {
-                let view = unsafe { &*pointer };
-                if view.respondsToSelector(sel!(_webProcessIdentifier)) {
-                    processes.0 = unsafe { msg_send![view, _webProcessIdentifier] };
-                }
-                if view.respondsToSelector(sel!(_gpuProcessIdentifier)) {
-                    processes.1 = unsafe { msg_send![view, _gpuProcessIdentifier] };
-                }
-            }
-            let _ = sender.send(processes);
+            let _ = sender.send(processes(&platform).unwrap_or_default());
         })
         .map_err(|error| error.to_string())?;
-    let (page, graphics): (i32, i32) = receiver
+    let (page, graphics) = receiver
         .recv_timeout(Duration::from_secs(5))
         .unwrap_or_default();
+    let (page, graphics) = (page.unwrap_or(0), graphics.unwrap_or(0));
     if graphics > 0 {
         // A suspended process still takes this signal.
         unsafe { kill(graphics, SIGKILL) };
