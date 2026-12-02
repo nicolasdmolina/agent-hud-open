@@ -386,15 +386,18 @@ fn a_claude_sessions_window_share_counts_cache_writes_not_cache_reads() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join(".claude/projects/test");
     fs::create_dir_all(&root).unwrap();
-    let at = Utc::now().to_rfc3339();
-    let line = |session: &str, usage: Value| json!({"sessionId":session,"type":"assistant","timestamp":at,"message":{"id":format!("m-{session}"),"model":"claude-fable-5","usage":usage}});
+    let quarter = (Utc::now().timestamp_millis() / 900_000 - 2) * 900_000;
+    let start = quarter + 60_000;
+    let line = |session: &str, at: i64, usage: Value| json!({"sessionId":session,"type":"assistant","timestamp":iso(at),"message":{"id":format!("m-{session}-{at}"),"model":"claude-fable-5","usage":usage}});
     // a: 100 in + 100 out, a million cache reads; b: 100 in + 200 cache writes + 100 out.
     fs::write(
         root.join("a.jsonl"),
         format!(
-            "{}\n",
+            "{}\n{}\n",
+            line("a", start - 1, json!({"input_tokens":900_000})),
             line(
                 "a",
+                start,
                 json!({"input_tokens":100,"output_tokens":100,"cache_read_input_tokens":1_000_000})
             )
         ),
@@ -406,13 +409,14 @@ fn a_claude_sessions_window_share_counts_cache_writes_not_cache_reads() {
             "{}\n",
             line(
                 "b",
+                quarter + 900_000,
                 json!({"input_tokens":100,"output_tokens":100,"cache_creation_input_tokens":200})
             )
         ),
     )
     .unwrap();
     let mut backend = fixture(temp.path());
-    let reset = (Utc::now() + chrono::Duration::hours(4)).to_rfc3339();
+    let reset = iso(start + 5 * 3_600_000);
     backend.set_account_projection(AccountProjection {
         quotas: vec![json!({"id":"claude:x:claude-session","vendor":"claude","name":"Current session","usedPercent":60.0,"resetAt":reset})],
         ..Default::default()

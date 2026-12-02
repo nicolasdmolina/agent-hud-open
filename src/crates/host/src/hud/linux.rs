@@ -22,6 +22,8 @@ mod pointer;
 use pointer::track_pointer;
 pub(super) use pointer::{global_pointer, left_mouse_down, pointer_keys};
 
+pub(super) const HIDDEN_POINTER_INTERVAL: Option<std::time::Duration> =
+    Some(std::time::Duration::from_millis(500));
 pub(super) const GLOBAL_POINTS: bool = false;
 pub(super) const COORDINATE_SPACE: &str = "monitor-scaled-physical-top-left";
 /// The window keeps its whole canvas. A layer surface covers its output

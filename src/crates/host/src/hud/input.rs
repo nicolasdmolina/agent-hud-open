@@ -47,8 +47,8 @@ pub async fn hud_report_regions(
         // Apply input acceptance before notifying React: its expanded controls must be
         // able to receive clicks even if the ignore->accept switch causes no DOM enter.
         publish_pointer(&app, &shared, &mut state, pointer.clone(), true);
-        ensure_worker(&app, &shared, &mut state)?;
-        shared.changed.notify_all();
+        ensure_worker(&app, &shared)?;
+        shared.wake_pointer();
         Ok(HudInputStatus {
             region_count: state.regions.as_ref().map_or(0, Vec::len),
             ignore_cursor: ignored,

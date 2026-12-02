@@ -531,6 +531,26 @@ fn a_log_this_run_writes_keeps_the_meter_view() {
         .any(|changed| std::path::Path::new(changed) == path));
     let snapshot = backend.request("refresh", json!({})).unwrap();
     assert_eq!(snapshot["totals"]["total"], 70);
+
+    // A ledger update discovered by synchronization has the same scope as
+    // a local write, even when the checkpoint itself did not change.
+    let updated = backend.last_synced_at_ms + 1;
+    let db = backend.database.as_ref().unwrap();
+    assert!(
+        db.execute(
+            "UPDATE usage_meter_bucket SET output=output+10, updated_at_ms=?1",
+            [updated]
+        )
+        .unwrap()
+            > 0
+    );
+    backend.sync_from_database().unwrap();
+    assert!(backend.meters.view.is_some());
+    assert_eq!(backend.meters.changes.len(), 1);
+    assert!(backend.meters.changes.contains(path.to_str().unwrap()));
+    backend.request("request_snapshot", json!({})).unwrap();
+    let view = backend.meters.view.as_ref().unwrap();
+    assert!(view.models_since(at - 86_400_000).values().sum::<u64>() > 70);
 }
 
 /// Between passes a stat-only look notices a log its client holds open and

@@ -2,7 +2,7 @@
 //! drag, passes input through outside the regions, and ends a lease the HUD
 //! lost.
 use std::{
-    sync::{atomic::Ordering, Arc, PoisonError},
+    sync::{atomic::Ordering, mpsc, Arc, PoisonError},
     time::Duration,
 };
 use tauri::Manager;
@@ -10,27 +10,25 @@ use tauri::Manager;
 use super::{
     apply_ignore_cursor, emit_drag_end, emit_drag_preview, emit_geometry, host, poll_drag,
     publish_pointer, release_text_focus, restore_drag, restore_input, sample_pointer, DragTick,
-    HudPointer, HudState, Shared,
+    HudPointer, Shared,
 };
 
-pub(super) fn ensure_worker(
-    app: &tauri::AppHandle,
-    shared: &Arc<Shared>,
-    state: &mut HudState,
-) -> Result<(), String> {
-    if !state.worker_started {
+pub(super) fn ensure_worker(app: &tauri::AppHandle, shared: &Arc<Shared>) -> Result<(), String> {
+    if shared.pointer_wake.get().is_none() {
+        let (sender, receiver) = mpsc::sync_channel(1);
         let app = app.clone();
         let worker_state = Arc::clone(shared);
         std::thread::Builder::new()
             .name("agenthud-hud-input".into())
-            .spawn(move || poll_pointer(app, worker_state))
+            .spawn(move || poll_pointer(app, worker_state, receiver))
             .map_err(|error| format!("Could not start the HUD pointer watcher: {error}"))?;
-        state.worker_started = true;
+        // Both callers hold the owner state lock through startup.
+        shared.pointer_wake.set(sender).expect("one pointer worker");
     }
     Ok(())
 }
 
-fn poll_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
+fn poll_pointer(app: tauri::AppHandle, shared: Arc<Shared>, wake: mpsc::Receiver<()>) {
     // A screen owner retains one native window until reconciliation stops its worker
     // before destroying that window. Re-cloning the dispatcher every tick wakes Tao's
     // main run loop even when the pointer and every HUD property are unchanged.
@@ -39,18 +37,13 @@ fn poll_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
     };
     while !shared.stopped.load(Ordering::Acquire) {
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        while state.drag.is_none()
-            && state.regions.as_ref().is_none_or(Vec::is_empty)
-            && !shared.stopped.load(Ordering::Acquire)
-        {
-            // Timed wait also makes shutdown independent of a notification arriving just before wait.
-            (state, _) = shared
-                .changed
-                .wait_timeout(state, Duration::from_secs(1))
-                .unwrap_or_else(PoisonError::into_inner);
-        }
         if shared.stopped.load(Ordering::Acquire) {
             return;
+        }
+        if state.drag.is_none() && state.regions.as_ref().is_none_or(Vec::is_empty) {
+            drop(state);
+            let _ = wake.recv();
+            continue;
         }
         let visible = host::shown(
             &window,
@@ -103,11 +96,11 @@ fn poll_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
             );
         }
         let pause = if state.drag.is_some() {
-            Duration::from_millis(16)
+            Some(Duration::from_millis(16))
         } else if visible {
-            Duration::from_millis(32)
+            Some(Duration::from_millis(32))
         } else {
-            Duration::from_millis(500)
+            host::HIDDEN_POINTER_INTERVAL
         };
         let geometry = if placement.is_some() || preview.is_some() || ended.is_some() {
             state.geometry.clone()
@@ -129,11 +122,11 @@ fn poll_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
         if let Some(cancelled) = ended {
             emit_drag_end(&app, &shared, cancelled);
         }
-        drop(
-            shared
-                .changed
-                .wait_timeout(state, pause)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        drop(state);
+        if let Some(pause) = pause {
+            let _ = wake.recv_timeout(pause);
+        } else {
+            let _ = wake.recv();
+        }
     }
 }

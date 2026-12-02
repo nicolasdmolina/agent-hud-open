@@ -3,7 +3,8 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex, PoisonError,
+        mpsc::SyncSender,
+        Arc, Mutex, OnceLock, PoisonError,
     },
     time::Instant,
 };
@@ -85,7 +86,7 @@ struct Shared {
     screen_id: String,
     label: String,
     state: Mutex<HudState>,
-    changed: Condvar,
+    pointer_wake: OnceLock<SyncSender<()>>,
     stopped: AtomicBool,
 }
 
@@ -94,7 +95,6 @@ struct HudState {
     /// None uses explicit ignoreCursor. Some(regions) gives this owner sole input control.
     regions: Option<Vec<InteractiveRegion>>,
     last_ignore_cursor: Option<bool>,
-    worker_started: bool,
     config: Option<HudConfig>,
     drag: Option<DragState>,
     geometry: Option<HudGeometry>,
@@ -117,18 +117,26 @@ impl HudWindows {
         let owners = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         for owner in owners.values() {
             owner.stopped.store(true, Ordering::Release);
-            owner.changed.notify_all();
+            owner.wake_pointer();
         }
     }
 }
 
 impl Shared {
+    fn wake_pointer(&self) {
+        if let Some(sender) = self.pointer_wake.get() {
+            // One pending wake suffices. Keep it even if the worker has just
+            // released the state lock and has not entered its wait yet.
+            let _ = sender.try_send(());
+        }
+    }
+
     fn new(screen_id: String) -> Self {
         Self {
             label: label_for_screen(&screen_id),
             screen_id,
             state: Mutex::default(),
-            changed: Condvar::new(),
+            pointer_wake: OnceLock::new(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -189,7 +197,7 @@ fn reconcile(app: &tauri::AppHandle, connected: &HashSet<String>) {
             .filter_map(|key| {
                 let owner = owners.remove(&key)?;
                 owner.stopped.store(true, Ordering::Release);
-                owner.changed.notify_all();
+                owner.wake_pointer();
                 Some(owner)
             })
             .collect()

@@ -53,7 +53,7 @@ pub async fn hud_set_depth(
             emit_geometry(&app, geometry);
         }
         drop(state);
-        shared.changed.notify_all();
+        shared.wake_pointer();
         Ok(())
     })
     .await
