@@ -32,9 +32,11 @@ impl AgentHudCore {
             self.session_map.insert(key, canonical_path);
         }
         self.last_synced_at_ms = changes.max_updated_at_ms;
-        if changes.changed {
+        if !changes.changed_paths.is_empty() {
             self.usage_projection = None;
-            self.meters.view = None;
+            // A client database can advance just its cursor. Keep the
+            // selected logs' meter rows until one of those logs changes.
+            self.meters.changes.extend(changes.changed_paths);
         }
         Ok(())
     }
