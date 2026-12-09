@@ -17,6 +17,8 @@ pub(super) fn reload_page(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 /// Windows reports global physical desktop pixels, with a per-window DPI scale.
+pub(super) const HIDDEN_POINTER_INTERVAL: Option<std::time::Duration> =
+    Some(std::time::Duration::from_millis(500));
 pub(super) const GLOBAL_POINTS: bool = false;
 pub(super) const COORDINATE_SPACE: &str = "monitor-scaled-physical-top-left";
 /// The taskbar is a topmost window too: whichever was clicked last draws on top,

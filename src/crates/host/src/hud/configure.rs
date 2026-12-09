@@ -59,7 +59,7 @@ pub(super) fn configure_display(
         emit_drag_end(app, &shared, true);
     }
     drop(state);
-    shared.changed.notify_all();
+    shared.wake_pointer();
     result
 }
 

@@ -112,14 +112,24 @@ impl View {
         // The selection comes ordered by activity; the view holds it sorted.
         let mut sorted = paths.iter().collect::<Vec<_>>();
         sorted.sort_unstable();
-        if !sorted.iter().copied().eq(self.selection.iter()) {
+        // A full read bounds the history used by spend forecasts. Do the
+        // same when the oldest retained bucket falls outside that window.
+        let expired = self
+            .buckets
+            .first()
+            .is_some_and(|bucket| bucket.at < now - READ_WINDOW_MS);
+        if expired || now < self.loaded_at || !sorted.iter().copied().eq(self.selection.iter()) {
             *self = Self::load(db, paths, now, regions)?;
             return Ok(());
         }
-        for path in changed {
-            if self.selection.binary_search(path).is_err() {
-                continue;
-            }
+        let selected_changes: Vec<_> = changed
+            .iter()
+            .filter(|path| self.selection.binary_search(path).is_ok())
+            .collect();
+        if selected_changes.is_empty() {
+            return Ok(());
+        }
+        for path in selected_changes {
             let mut part = Part::default();
             {
                 let mut s = db.prepare_cached(

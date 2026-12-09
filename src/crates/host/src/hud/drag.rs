@@ -115,7 +115,7 @@ pub async fn hud_drag_start(
         // Check the real native position before taking input ownership. No AX or keyboard hook is used.
         let position = host::global_pointer(&app)?;
         let display = resolve_display(&app, &config)?;
-        ensure_worker(&app, &shared, &mut state)?;
+        ensure_worker(&app, &shared)?;
         apply_ignore_cursor(&window, &mut state, false, true)?;
         // A drag previews across the whole canvas: a shallow window grows to it first.
         if state.depth.is_some() || !state.depth_asked {
@@ -161,7 +161,7 @@ pub async fn hud_drag_start(
         if let Some(preview) = preview {
             emit_drag_preview(&app, &preview);
         }
-        shared.changed.notify_all();
+        shared.wake_pointer();
         Ok(())
     })
     .await

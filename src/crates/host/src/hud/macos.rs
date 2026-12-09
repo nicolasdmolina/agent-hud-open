@@ -26,6 +26,8 @@ mod pointer;
 pub(super) use pointer::{global_pointer, left_mouse_down, pointer_keys, set_drag_cursor};
 
 /// NSEvent reports the pointer in one global point plane across displays.
+/// Showing this panel always wakes its pointer worker.
+pub(super) const HIDDEN_POINTER_INTERVAL: Option<Duration> = None;
 pub(super) const GLOBAL_POINTS: bool = true;
 pub(super) const COORDINATE_SPACE: &str = "global-logical-top-left";
 /// The top edge and the Notch HUD sit over the menu bar on purpose.

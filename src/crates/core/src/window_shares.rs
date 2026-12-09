@@ -28,16 +28,21 @@ impl crate::AgentHudCore {
             .unwrap_or(now - 5 * 3_600_000);
         let mut by_path = HashMap::<PathBuf, u64>::new();
         if let Some(db) = &self.database {
-            // Without the hint SQLite walks the whole table in contribution
-            // order to skip a GROUP BY sort, reading every event ever kept
-            // to find the few in this window.
+            // Only the first quarter-hour can be split by the quota window.
+            // Later quarters already contain the exact sums for each log.
+            let next_quarter = (window_start.div_euclid(900_000) + 1) * 900_000;
             if let Ok(mut stmt) = db.prepare_cached(
-                "SELECT contribution, COALESCE(SUM(input + cache_write + output + reasoning), 0)
-                 FROM usage_meter_event INDEXED BY usage_meter_event_date
-                 WHERE source = 'claude' AND at_ms >= ?1
-                 GROUP BY contribution",
+                "SELECT contribution, SUM(tokens) FROM (
+                   SELECT contribution, input + cache_write + output + reasoning AS tokens
+                   FROM usage_meter_event INDEXED BY usage_meter_event_date
+                   WHERE source = 'claude' AND at_ms >= ?1 AND at_ms < ?2
+                   UNION ALL
+                   SELECT contribution, input + cache_write + output + reasoning AS tokens
+                   FROM usage_meter_bucket INDEXED BY usage_meter_bucket_date
+                   WHERE source = 'claude' AND at_ms >= ?2
+                 ) GROUP BY contribution",
             ) {
-                if let Ok(rows) = stmt.query_map([window_start], |row| {
+                if let Ok(rows) = stmt.query_map([window_start, next_quarter], |row| {
                     Ok((
                         PathBuf::from(row.get::<_, String>(0)?),
                         row.get::<_, i64>(1)?.max(0) as u64,

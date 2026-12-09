@@ -2,7 +2,7 @@
 use crate::Log;
 use rusqlite::{params, Connection};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -135,7 +135,7 @@ pub(crate) struct SyncChanges {
     pub heads: Vec<(PathBuf, LogHead)>,
     pub mappings: Vec<((String, String), PathBuf)>,
     pub max_updated_at_ms: i64,
-    pub changed: bool,
+    pub changed_paths: HashSet<String>,
 }
 
 /// Queries all records modified after `since_ms` across `ingestion_logs`, `session_mapping`,
@@ -147,7 +147,7 @@ pub(crate) fn sync_since(
     held: &[&str],
 ) -> Result<SyncChanges, String> {
     let mut max_ts = since_ms;
-    let mut changed = false;
+    let mut changed_paths = HashSet::new();
     let mut heads = Vec::new();
     {
         let mut stmt = db
@@ -174,10 +174,10 @@ pub(crate) fn sync_since(
             if let Some(head_json) = head_json {
                 let mut head: LogHead =
                     LogHead::decode(&head_json).map_err(|_| "Could not parse checkpoint head")?;
+                changed_paths.insert(path_str.clone());
                 let path = PathBuf::from(path_str);
                 head.path = path.clone();
                 heads.push((path, head));
-                changed = true;
             }
         }
     }
@@ -203,8 +203,8 @@ pub(crate) fn sync_since(
             if held.contains(&canonical_path.as_str()) {
                 continue;
             }
+            changed_paths.insert(canonical_path.clone());
             mappings.push(((source, session_id), PathBuf::from(canonical_path)));
-            changed = true;
         }
     }
     // Only the rows written since, through the updated_at_ms index: grouping
@@ -224,13 +224,15 @@ pub(crate) fn sync_since(
         for row in rows {
             let (contribution, ts) = row.map_err(|_| "Could not decode updated usage")?;
             max_ts = max_ts.max(ts);
-            changed |= !held.contains(&contribution.as_str());
+            if !held.contains(&contribution.as_str()) {
+                changed_paths.insert(contribution);
+            }
         }
     }
     Ok(SyncChanges {
         heads,
         mappings,
         max_updated_at_ms: max_ts,
-        changed,
+        changed_paths,
     })
 }

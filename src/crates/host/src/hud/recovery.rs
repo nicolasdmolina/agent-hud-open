@@ -262,7 +262,7 @@ fn hide(app: &tauri::AppHandle, owner: &Shared, reason: &str) -> Option<Duration
         publish_pointer(app, owner, &mut state, HudPointer::outside(owner), false);
         wait
     };
-    owner.changed.notify_all();
+    owner.wake_pointer();
     Some(wait)
 }
 
