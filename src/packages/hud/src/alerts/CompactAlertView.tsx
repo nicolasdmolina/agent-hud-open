@@ -86,10 +86,12 @@ export function CompactAlertView({
   const warnAccent = alertText("warning", ground);
   const secondary = light ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.55)";
   const segmentBg = light ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.08)";
-  // PermissionAlertViews.swift line 55: "Clicking the collapsed form does nothing on purpose".
+  // A T3 request is answered in its thread. Other requests use the expanded controls.
   // CompletionAlertCompactView opens the detail card; Quota / ResetCredit compact views open usage stats.
   const handleClick = request
-    ? undefined
+    ? request.t3
+      ? onOpen
+      : undefined
     : event?.kind === "completion" ||
         event?.kind === "sign-in-needed" ||
         event?.kind === "hooks-review-needed"

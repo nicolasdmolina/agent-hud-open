@@ -250,7 +250,7 @@ export function HUDScene({
       config,
       vendors,
       held: pointerInside || typing,
-      silenced: glowHidden || Boolean(snapshot.status?.paused),
+      silenced: Boolean(snapshot.status?.paused),
       underPointer,
       open,
       ends: { ...ends, clipOpen: clip.viewing },

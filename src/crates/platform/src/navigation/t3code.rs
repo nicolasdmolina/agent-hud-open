@@ -23,7 +23,7 @@ pub(crate) fn link(home: &Path, target: &Value) -> Option<String> {
         .map(|(environment, thread)| t3code::thread_link(&environment, &thread))
 }
 
-fn states(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn states(home: &Path) -> Vec<PathBuf> {
     let env = std::env::vars().collect::<crate::os::Environment>();
     crate::os::resolve(home, &env, &t3code::STATE)
 }

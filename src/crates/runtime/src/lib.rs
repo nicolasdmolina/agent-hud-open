@@ -96,6 +96,8 @@ impl Runtime {
         core.set_claude_pids(platform.claude_pids());
         core.set_claude_projects_supported(platform.claude_projects_supported());
         core.set_t3code_opens(platform.t3code_opens());
+        core.set_t3_database(platform.t3_database());
+        core.poll_t3();
         let legacy_database = platform.legacy_quota_database();
         let gate = CollectionGate::default();
         let accounts = if read_accounts {
@@ -219,6 +221,12 @@ impl Runtime {
     /// one changed and waits to be read. An unchanged look costs no pass.
     pub fn reminder_look(&mut self) -> bool {
         self.apply_log_reminders() || self.core.has_reminded_reads()
+    }
+    pub fn watches_t3(&self) -> bool {
+        self.core.watches_t3()
+    }
+    pub fn poll_t3(&mut self) -> bool {
+        self.core.poll_t3()
     }
     /// The look between passes (`AgentHudCore::look`): true when a pass is due.
     pub fn look(&mut self) -> bool {

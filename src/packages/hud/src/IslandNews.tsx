@@ -78,9 +78,14 @@ export function reconcileIslandCards(
       inUsagePanel: event.kind !== "completion" && inUsagePanel,
     });
   }
-  // Persistent requests are never evicted by a burst of informational events.
+  // Never discard an unseen completion behind an older card.
   let news = 0;
-  return next.filter((card) => card.type === "request" || ++news <= 32);
+  return next.filter(
+    (card) =>
+      card.type === "request" ||
+      card.event.kind === "completion" ||
+      ++news <= 32,
+  );
 }
 
 export function dismissIslandCard(previous: IslandCard[]): IslandCard[] {

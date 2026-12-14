@@ -45,7 +45,7 @@ export function PermissionRowHead({
     request.removed || request.added || detail || isPlan,
   );
   const hideSummary =
-    open && (isQuestion || (showsDetail && detail === summary));
+    open && !request.t3 && (isQuestion || (showsDetail && detail === summary));
   const signalText = alertText("warning", useGround(light));
   const secondary = light ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.55)";
   const tertiary = light ? "rgba(0,0,0,0.38)" : "rgba(255,255,255,0.38)";

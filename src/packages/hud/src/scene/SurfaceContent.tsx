@@ -9,6 +9,7 @@ import {
   type HUDEdge,
   type HUDVendor,
 } from "../model";
+import { usePanelServices } from "../PanelContext";
 import { AgentPeek } from "./AgentPeek";
 
 export interface SurfaceContentProps {
@@ -58,6 +59,7 @@ export function SurfaceContent({
   request,
   event,
   requests,
+  snapshot,
   forceOpen,
   dismissNews,
   showPanelStats,
@@ -65,6 +67,26 @@ export function SurfaceContent({
   inUsagePanel,
   children,
 }: SurfaceContentProps) {
+  const services = usePanelServices();
+  const openAlert = async () => {
+    const id =
+      request?.sessionId ??
+      (event?.kind === "completion" ? event.sessionId : undefined);
+    const session = snapshot.sessions.find((row) => row.id === id);
+    const target = session?.navigationTarget;
+    if (
+      session &&
+      target &&
+      typeof target === "object" &&
+      "kind" in target &&
+      target.kind === "t3code-session" &&
+      services?.openSession &&
+      (await services.openSession(session)) !== false
+    ) {
+      return;
+    }
+    forceOpen();
+  };
   return (
     <div
       style={
@@ -117,7 +139,7 @@ export function SurfaceContent({
           scale={scale}
           light={rowLight}
           botLogos={config.botLogos}
-          onOpen={() => forceOpen()}
+          onOpen={openAlert}
           onDismissAndStats={() => {
             dismissNews();
             showPanelStats?.();
