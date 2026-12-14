@@ -26,7 +26,9 @@ pub(super) fn run(
     // event keeps the same spacing: a due time a pass did not move on would
     // otherwise start the next pass at once, and the one after.
     const SPACING: Duration = Duration::from_secs(2);
+    let mut t3_at: Option<Instant> = None;
     enum Turn {
+        T3,
         Pass,
         Request,
         Reminder,
@@ -62,10 +64,14 @@ pub(super) fn run(
             if reminder_at.is_some_and(|at| at <= now) {
                 break Turn::Reminder;
             }
+            if t3_at.is_some_and(|at| at <= now) {
+                break Turn::T3;
+            }
             if look_at <= now {
                 break Turn::Look;
             }
             let next = [
+                t3_at,
                 Some(look_at),
                 reading.then_some(read_due),
                 reminder_at,
@@ -85,7 +91,7 @@ pub(super) fn run(
         match turn {
             Turn::Pass => *changed = 0,
             Turn::Request => *changed &= !REQUEST,
-            Turn::Reminder | Turn::Look => {}
+            Turn::Reminder | Turn::Look | Turn::T3 => {}
         }
         drop(changed);
         let _turn = worker_collection
@@ -94,16 +100,21 @@ pub(super) fn run(
         let mut backend = worker_backend
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let t3_changed = backend.runtime.poll_t3();
+        t3_at = backend
+            .runtime
+            .watches_t3()
+            .then(|| Instant::now() + Duration::from_millis(300));
         let method = match turn {
+            Turn::T3 => t3_changed.then_some("request_snapshot"),
             Turn::Pass => Some("snapshot"),
             Turn::Request => Some("request_snapshot"),
             // A hook's follow-up: read only when its log changed.
-            Turn::Reminder => backend
-                .runtime
-                .reminder_look()
-                .then_some("request_snapshot"),
+            Turn::Reminder => {
+                (backend.runtime.reminder_look() || t3_changed).then_some("request_snapshot")
+            }
             Turn::Look => {
-                if backend.runtime.look() {
+                if backend.runtime.look() || t3_changed {
                     Some("snapshot")
                 } else {
                     // Nothing changed: the windows and the menu

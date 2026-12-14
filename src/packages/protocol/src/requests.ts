@@ -25,6 +25,8 @@ export interface ApprovalQuestion {
   lock?: QuestionLock | null;
 }
 export interface Approval {
+  /** Only T3 can resolve this request. */
+  t3?: boolean;
   id: string;
   title: string;
   source: string;

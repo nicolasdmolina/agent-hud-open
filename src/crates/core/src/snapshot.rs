@@ -225,8 +225,13 @@ impl crate::AgentHudCore {
         // Sessions are presented as of the pass; what follows is as of now.
         let presented_at = now;
         let now = wall_clock_ms();
-        let sessions = self.session_rows(presented_at, now, at);
-        let approvals = self.answered_here(self.requests.views(now), &sessions);
+        let mut sessions = self.session_rows(presented_at, now, at);
+        let mut cards = self.requests.views(now);
+        let t3 = self.settings["clientHooks"] == true && self.t3code_opens;
+        if t3 {
+            self.t3.overlay(&mut sessions, &mut cards, &self.enabled);
+        }
+        let approvals = self.answered_here(cards, &sessions);
         let providers = self.provider_rows(at);
         let clients = self.client_rows(&providers, at);
         let pending_meter = self.pending_meter_bounds();
@@ -257,9 +262,15 @@ impl crate::AgentHudCore {
         let billing = self.billing_rows(at, &pending_meter, &relay_users);
         let accounts = self.account_rows();
         let relays = self.relay_rows(&relay_users);
+        let listed = sessions.len();
+        let ended = self.t3.take_ended();
+        if t3 && self.enabled.get("codex") != Some(&false) {
+            sessions.extend(ended);
+        }
         let island_events = self
             .island_events
             .update(&sessions, &quotas, &accounts, &providers, now);
+        sessions.truncate(listed);
         let sound_alerts = self.sound_look(&island_events, &sessions, now);
         self.render.last = Some((self.render_key(), self.render_due(now)));
         let projection = self

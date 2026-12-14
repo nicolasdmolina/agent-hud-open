@@ -147,6 +147,12 @@ impl NativePlatform {
     pub fn t3code_opens(&self) -> bool {
         navigation::t3code_opens()
     }
+    pub fn t3_database(&self) -> Option<std::path::PathBuf> {
+        navigation::t3code::states(&self.home)
+            .into_iter()
+            .map(|state| state.join("statev2.sqlite"))
+            .find(|path| path.is_file())
+    }
     pub fn claude_projects_supported(&self) -> bool {
         os::OPENS_CLAUDE_PROJECTS
     }

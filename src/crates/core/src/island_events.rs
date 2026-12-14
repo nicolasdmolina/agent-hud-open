@@ -61,9 +61,6 @@ impl Tracker {
             self.revision,
             metering::event_key(key)
         ));
-        if self.events.len() == 32 {
-            self.events.pop_front();
-        }
         self.events.push_back(event);
     }
     pub fn update(
@@ -74,6 +71,7 @@ impl Tracker {
         providers: &[Value],
         now: i64,
     ) -> Value {
+        let before = self.revision;
         self.sign_ins(providers, now);
         self.hook_reviews(providers, now);
         self.seen.retain(|_, at| *at >= now - 31 * 86_400_000);
@@ -284,6 +282,11 @@ impl Tracker {
             if let Some(event) = event {
                 self.push(&format!("{id}:credits:{at}"), event);
             }
+        }
+        // A burst must reach sound and the HUD at least once before eviction.
+        let retained = 32.max(self.revision.wrapping_sub(before) as usize);
+        while self.events.len() > retained {
+            self.events.pop_front();
         }
         json!({"revision":self.revision,"items":self.events})
     }

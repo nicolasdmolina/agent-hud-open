@@ -80,14 +80,14 @@ const request = (of: Session): Approval => ({
 type Provider = ComponentType<{ value: object; children?: ReactNode }>;
 
 /** The open card, as the panel draws it from the snapshot. */
-async function card(language: "en" | "zh", of: Session) {
+async function card(language: "en" | "zh", of: Session, t3 = false) {
   const { AlertStack } = await load<{
     AlertStack: ComponentType<Record<string, unknown>>;
   }>("/src/scene/AlertStack.tsx");
   const { PanelServicesProvider } = await load<{
     PanelServicesProvider: Provider;
   }>("/src/PanelContext.tsx");
-  const asked = request(of);
+  const asked = { ...request(of), t3 };
   const news = {
     ends: { view: null, tail: [], clear() {}, drop() {} },
     queue: [],
@@ -215,4 +215,17 @@ test("a T3 Code session's card and reply alert call their way back Open in T3 Co
     );
     assert.ok(!shown.includes(RETURN[language]), `${language}: ${shown}`);
   }
+});
+
+test("a T3 question keeps its thread title and offers only the way back", async () => {
+  const of = session(
+    "t3",
+    "codex",
+    { kind: "t3code-session", source: "codex", id: "t3" },
+    T3.en,
+  );
+  const html = await card("en", of, true);
+  assert.match(html, /Which dates work/);
+  assert.match(html, /Open in T3 Code/);
+  assert.doesNotMatch(html, /hud-request-actions/);
 });

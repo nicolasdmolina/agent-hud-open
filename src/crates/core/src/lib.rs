@@ -51,6 +51,7 @@ mod sound_alerts;
 mod source_batches;
 mod source_db;
 mod statistics;
+mod t3_alerts;
 mod usage;
 mod usage_buckets;
 mod window_shares;
@@ -155,6 +156,7 @@ pub struct AgentHudCore {
     claude_desktop: crate::clients::claude_desktop::ClaudeDesktop,
     claude_projects_supported: bool,
     /// Whether this host can open T3 Code, where its sessions return.
+    t3: t3_alerts::Feed,
     t3code_opens: bool,
     /// The host's way into a session (`replies`); None in the public build.
     session_replies: Option<std::sync::Arc<dyn replies::SessionReplies>>,
@@ -281,6 +283,7 @@ impl AgentHudCore {
             render: Default::default(),
             claude_desktop: Default::default(),
             claude_projects_supported: false,
+            t3: Default::default(),
             t3code_opens: false,
             session_replies: None,
             conversation_sink: None,

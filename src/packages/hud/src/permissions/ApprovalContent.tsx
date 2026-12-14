@@ -169,17 +169,19 @@ export function ApprovalContent({
                 </div>
               )}
               {/* A request whose questions change is a new card. */}
-              <RequestActions
-                key={`${request.id}:${JSON.stringify(request.questions ?? [])}`}
-                request={request}
-                light={light}
-                onOpenSettings={openSettings}
-                onDecision={
-                  decide
-                    ? (decision) => decide(request.id, decision)
-                    : undefined
-                }
-              />
+              {!request.t3 && (
+                <RequestActions
+                  key={`${request.id}:${JSON.stringify(request.questions ?? [])}`}
+                  request={request}
+                  light={light}
+                  onOpenSettings={openSettings}
+                  onDecision={
+                    decide
+                      ? (decision) => decide(request.id, decision)
+                      : undefined
+                  }
+                />
+              )}
             </div>
           ) : (
             <PermissionClosedRow
