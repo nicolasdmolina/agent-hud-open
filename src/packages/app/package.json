@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/App.tsx",
     "./extension": "./src/extension.ts",
+    "./startup": "./src/startup.ts",
     "./styles.css": "./src/styles.css"
   },
   "peerDependencies": {

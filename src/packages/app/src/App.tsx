@@ -2,7 +2,6 @@ import { FormatProvider } from "@agent-hud/ui/format-context";
 import { lazy, useMemo, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
-import { toast } from "sonner";
 import {
   PanelServicesProvider,
   type FooterAction,
@@ -16,6 +15,7 @@ import { useHUDConfig } from "./lib/use-hud-config";
 import { useHUDGeometry } from "./lib/use-hud-geometry";
 import { useSelectedScreen } from "./lib/use-selected-screen";
 import { useRequestDeliveryToasts } from "./lib/use-request-delivery-toasts";
+import { showToast } from "./lib/toast";
 import { useWindowTheme } from "./lib/use-window-theme";
 import { storageKeys } from "./lib/storage-keys";
 import { withAppDraft } from "./lib/app-draft";
@@ -25,12 +25,10 @@ import { snapshotLanguage } from "@agent-hud/ui/format";
 import type { AgentPluginItem } from "./settings/agent-plugins/types";
 import type { AppExtensionPage } from "./settings/pages";
 import type { ProductGuide } from "./guide/plan";
-import { SettingsWindow } from "./settings/SettingsWindow";
-import { SourceMenu } from "./SourceMenu";
-import { StatisticsWindow } from "./StatisticsWindow";
 import { hudEndsLink } from "./lib/hud-ends-link";
 import { hudScreenBack } from "./lib/hud-screen-back";
 import { hudInspect } from "./lib/hud-inspect";
+import { useWindowViews } from "./startup";
 import "./lib/animation-handlers";
 
 // Windows load their own views. Statistics does not need the shader/bot renderer,
@@ -148,9 +146,9 @@ function AppContent({
   const hudVisible = snapshot?.settings.hudVisible !== false;
   const theme = useWindowTheme(snapshot, store, monitors, surface);
   // SettingsWindow still takes Chinese or not.
-  const sourceMenu = (
-    <SourceMenu statistics={statistics} hudVisible={hudVisible} act={act} />
-  );
+  const sourceMenu = { hudVisible, act };
+  const { Settings: SettingsWindow, Statistics: StatisticsWindow } =
+    useWindowViews();
   const panelServices: PanelServices = {
     footerActions: surface ? footerActions : undefined,
     sources: snapshot?.sourcePreferences ?? store.sources,
@@ -172,14 +170,14 @@ function AppContent({
     },
     openClient: (source) => {
       void act("open_client", { source }).catch((failure) =>
-        toast.error(String(failure)),
+        showToast("error", String(failure)),
       );
     },
     webSignIn: (provider, host) => {
       // The HUD has no place for a failure, so it shows as a toast.
       if (isTauri())
         void invoke("web_sign_in", { provider, host }).catch((failure) =>
-          toast.error(String(failure)),
+          showToast("error", String(failure)),
         );
     },
     // The Statistics window keeps its own tab and session; the HUD and
@@ -266,7 +264,7 @@ function AppContent({
         demo={demo}
         error={error}
         refresh={refresh}
-        sourceMenu={sourceMenu}
+        menu={sourceMenu}
       />,
     );
   const settingsProps = snapshot
@@ -289,7 +287,7 @@ function AppContent({
         theme={theme}
         demo={demo}
         inspector={inspector}
-        sourceMenu={sourceMenu}
+        menu={sourceMenu}
         error={error}
         loading={loading}
         refresh={refresh}

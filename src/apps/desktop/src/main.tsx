@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "@agent-hud/app/styles.css";
 import App from "@agent-hud/app";
+import { preloadWindow } from "@agent-hud/app/startup";
 import { StartupReady } from "./StartupReady";
 import { loadCatalog } from "@agent-hud/ui/catalogs";
 import { Button } from "@agent-hud/ui/components/button";
@@ -28,8 +29,11 @@ if (nativeSurface) {
   // loading and error paths rather than preloading the system language.
   render(<App productName="Agent HUD Fork" />);
 } else {
+  // The window's view loads alongside its catalog, so neither waits on the other.
+  const view = preloadWindow();
   void Promise.resolve()
     .then(() => loadCatalog(interfaceLanguage("system")))
+    .then(() => view)
     .then(
       () => render(<App productName="Agent HUD Fork" />),
       (error: unknown) => {

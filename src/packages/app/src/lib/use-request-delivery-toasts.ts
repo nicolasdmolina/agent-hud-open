@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
-import { toast } from "sonner";
 import type { Snapshot } from "@agent-hud/protocol";
 import { snapshotLanguage, translator } from "@agent-hud/ui/format";
+import { showToast } from "./toast";
 
 /** Shows a client's failed or unconfirmed answer to a request as a toast,
  * once each and only while `enabled`; an answer older than five minutes
@@ -32,8 +32,9 @@ export function useRequestDeliveryToasts(
       const description =
         delivery.reason ??
         t("Check the original client before taking another action.");
-      if (delivery.state === "uncertain") toast.warning(title, { description });
-      else toast.error(title, { description });
+      showToast(delivery.state === "uncertain" ? "warning" : "error", title, {
+        description,
+      });
     }
   }, [enabled, snapshot?.requestDeliveries]);
 }
