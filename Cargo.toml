@@ -44,3 +44,11 @@ tempfile = "3"
 # atomically (Open #51); see docs/tao-panel-patch.md.
 [patch.crates-io]
 tao = { git = "https://github.com/jazzenchen/tao", rev = "e5c8659a4b91a44e806bafcd63ece1f11fcba503" }
+
+# The shipped app is built in release. Whole-program optimization and one
+# codegen unit make the binary smaller; debug info is left out of it. Speed
+# (opt-level 3) and panic unwinding stay Rust's defaults.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
