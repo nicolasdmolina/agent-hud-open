@@ -1,5 +1,3 @@
-import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
+// One class-merging engine for every component: `cn` resolves Tailwind
+// conflicts as clsx + tailwind-merge did, so a window loads it once.
+export { cn } from "cn";
