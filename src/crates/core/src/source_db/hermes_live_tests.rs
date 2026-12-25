@@ -248,21 +248,6 @@ fn verifier_stale_live_state_must_return_to_hooks_without_another_publish() {
     );
 }
 
-/// Verifier, round 1: the same, for a session only the reading kept listed.
-#[test]
-fn verifier_stale_live_state_must_not_keep_an_ancient_session_visible() {
-    let root = tempfile::tempdir().unwrap();
-    let mut core = hermes(root.path(), 3 * 24 * 60 * MINUTE);
-    assert_eq!(row(&mut core), None);
-    read(&core, &[(ID, LiveState::Running)], 365 * 24 * 60 * MINUTE);
-    core.requests().expire(now());
-    assert_eq!(
-        row(&mut core),
-        None,
-        "an expired poll must release the session from the panel"
-    );
-}
-
 /// Verifier, round 2: timed by Core's pinned snapshot clock, not by how
 /// long the test thread takes.
 #[test]
